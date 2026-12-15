@@ -25,6 +25,27 @@
                 <input type="text" id="AutoPlaylistSize" name="AutoPlaylistSize" class="large" title="Number of Songs to Get on the Playlist tab" ng-model="settings.AutoPlaylistSize" /><br />
                 <label for="ApplicationName">Application Name</label><br />
                 <input type="text" id="ApplicationName" name="ApplicationName" class="large" title="Custom Player Name" ng-model="settings.ApplicationName" /><br />
+                <fieldset id="PlaylistExportSettings">
+                    <legend>Playlist Export</legend>
+                    <label for="DefaultExportFormat">Default format</label>
+                    <select id="DefaultExportFormat" ng-model="exportPreferences.extension">
+                        <option value="m3u8">M3U8 (UTF-8)</option>
+                        <option value="m3u">M3U (UTF-8)</option>
+                    </select>
+                    <label for="DefaultExportMode">File paths</label>
+                    <select id="DefaultExportMode" ng-model="exportPreferences.mode">
+                        <option value="original">API path unchanged</option>
+                        <option value="posix">Linux / macOS root</option>
+                        <option value="windows">Windows / UNC root</option>
+                    </select>
+                    <div ng-show="exportPreferences.mode !== 'original'">
+                        <label for="DefaultExportRoot">Music library root</label>
+                        <input id="DefaultExportRoot" type="text" ng-model="exportPreferences.root" placeholder="/mnt/music or M:\Music" autocapitalize="none" spellcheck="false" aria-describedby="ExportSettingsHint">
+                    </div>
+                    <label class="export-settings-check" for="DefaultExportExtended"><input id="DefaultExportExtended" type="checkbox" ng-model="exportPreferences.extended"> Include #EXTINF metadata</label>
+                    <p id="ExportSettingsHint" class="export-hint">Saved defaults are used for new exports on this browser. Paths must match the destination device.</p>
+                    <p ng-if="playlistExportError" class="export-error" role="alert">{{playlistExportError}}</p>
+                </fieldset>
             </div>
             <div class="subsection floatleft checkboxes">
                 <div class="checkboxes">
@@ -84,9 +105,7 @@
                         <div class="inputwrap"><input type="checkbox" id="EstimateLength" name="EstimateLength" value="1" title="Ask the server to estimate the filesize of transcoded media" ng-model="settings.EstimateLength" /></div>
                         <label for="EstimateLength">Estimate content length</label>
                         <div class="clear"></div>
-                        <div class="inputwrap"><input type="checkbox" id="ForceFlash" name="ForceFlash" value="1" title="Force Flash Plugin for Audio (Option doesn't work with Chrome App)" ng-model="settings.ForceFlash" /></div>
-                        <label for="ForceFlash">Force Flash</label>
-                        <div class="clear"></div>
+                        <p>Audio engine: HTML5 (Flash is no longer used)</p>
                         <label for="Timeout">Timeout</label>
                         <div class="clear"></div>
                         <select id="Timeout" name="Timeout" class="" ng-model="settings.Timeout" ng-options="o.id as o.name for o in Timeouts" title="AJAX Request Timeout (Seconds)"></select>

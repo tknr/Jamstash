@@ -1,10 +1,13 @@
 angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'jamstash.persistence'])
 
-.controller('SettingsController', ['$rootScope', '$scope', '$location', 'utils', 'globals', 'json', 'notifications', 'persistence', 'subsonic',
-    function ($rootScope, $scope, $location, utils, globals, json, notifications, persistence, subsonic) {
+.controller('SettingsController', ['$rootScope', '$scope', '$location', 'utils', 'globals', 'json', 'notifications', 'persistence', 'subsonic', 'playlistExporter',
+    function ($rootScope, $scope, $location, utils, globals, json, notifications, persistence, subsonic, playlistExporter) {
     'use strict';
     $rootScope.hideQueue();
     $scope.settings = globals.settings; /* See service.js */
+    // Keep export edits separate until Save is explicitly pressed.
+    $scope.exportPreferences = playlistExporter.preferences(globals.settings.PlaylistExport);
+    $scope.playlistExportError = '';
     $scope.Timeouts = [
         { id: 10000, name: 10 },
         { id: 20000, name: 20 },
@@ -29,23 +32,26 @@ angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'ja
     });
     $scope.reset = function () {
         persistence.deleteSettings();
+        globals.settings.PlaylistExport = playlistExporter.preferences();
         $scope.loadSettings();
+        $scope.exportPreferences = playlistExporter.preferences(globals.settings.PlaylistExport);
+        $scope.playlistExportError = '';
         // TODO: Hyz: reload the page
     };
     $scope.save = function () {
-        if ($scope.settings.Password !== '' && globals.settings.Password.substring(0, 4) != 'enc:') { $scope.settings.Password = 'enc:' + utils.HexEncode($scope.settings.Password); }
-        if ($scope.settings.Server.indexOf('http://') != 0 && $scope.settings.Server.indexOf('https://') != 0) { $scope.settings.Server = 'http://' + $scope.settings.Server; }
-        if ($scope.settings.NotificationSong) {
-            notifications.requestPermissionIfRequired();
-            if (!notifications.isSupported()) {
-                alert('HTML5 Notifications are not available for your current browser, Sorry :(');
-            }
+        var exportPreferences;
+        try {
+            exportPreferences = playlistExporter.validatePreferences($scope.exportPreferences);
+        } catch (error) {
+            $scope.playlistExportError = error.message;
+            return;
         }
-        if ($scope.settings.NotificationNowPlaying) {
+        $scope.playlistExportError = '';
+        if ($scope.settings.Password !== '' && globals.settings.Password.substring(0, 4) != 'enc:') { $scope.settings.Password = 'enc:' + utils.HexEncode($scope.settings.Password); }
+        $scope.settings.Server = $scope.settings.Server.trim().replace(/\/+$/, '');
+        if ($scope.settings.Server && $scope.settings.Server.indexOf('http://') != 0 && $scope.settings.Server.indexOf('https://') != 0) { $scope.settings.Server = 'http://' + $scope.settings.Server; }
+        if (($scope.settings.NotificationSong || $scope.settings.NotificationNowPlaying) && notifications.isSupported()) {
             notifications.requestPermissionIfRequired();
-            if (!notifications.isSupported()) {
-                alert('HTML5 Notifications are not available for your current browser, Sorry :(');
-            }
         }
         if ($scope.settings.SaveTrackPosition) {
             persistence.saveQueue();
@@ -56,11 +62,12 @@ angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'ja
         if ($scope.settings.Theme) {
             utils.switchTheme(globals.settings.Theme);
         }
-        if($scope.settings.ShowQueue) {
+        if($scope.settings.ShowQueue && !window.matchMedia('(max-width: 1199px)').matches) {
             $rootScope.showQueue();
         } else {
             $rootScope.hideQueue();
         }
+        $scope.settings.PlaylistExport = exportPreferences;
         persistence.saveSettings($scope.settings);
         notifications.updateMessage('Settings Updated!', true);
         $scope.loadSettings();

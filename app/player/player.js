@@ -11,6 +11,7 @@ angular.module('jamstash.player.controller', ['jamstash.player.service', 'jamsta
     function ($scope, player, globals) {
 	'use strict';
 
+    $scope.audioState = {paused: true, muted: false, error: ''};
     $scope.getPlayingSong = player.getPlayingSong;
     $scope.settings = globals.settings;
     $scope.playerSettings = player.settings;

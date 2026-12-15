@@ -301,7 +301,8 @@ module.exports = function (grunt) {
           dot: true,
           cwd: '<%= yeoman.app %>',
           src: [
-          '*.{ico,png,txt}',
+          '*.{ico,png,txt,webmanifest}',
+          'sw.js',
           '.htaccess',
           '**/*.html',
           '**/*.json'

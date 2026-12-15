@@ -3,9 +3,9 @@
 *
 * Houses Jamstash's global settings and a few utility functions.
 */
-angular.module('jamstash.settings.service', [])
+angular.module('jamstash.settings.service', ['jamstash.playlist.export'])
 
-.service('globals', function () {
+.service('globals', ['playlistExporter', function (playlistExporter) {
     'use strict';
 
     this.SearchTypes = [
@@ -42,6 +42,7 @@ angular.module('jamstash.settings.service', [])
         AutoPlaylists: "",
         AutoPlaylistSize: 25,
         AutoAlbumSize: 15,
+        PlaylistExport: playlistExporter.preferences(),
         // General
         HideAZ: false,
         ScrollTitle: true,
@@ -51,7 +52,7 @@ angular.module('jamstash.settings.service', [])
         ForceFlash: false,
         Theme: "Default",
         DefaultLibraryLayout: this.Layouts[0],
-        DefaultSearchType: this.SearchTypes[0],
+        DefaultSearchType: this.SearchTypes[0].id,
         DefaultAlbumSort: this.AlbumSorts[0],
         DefaultArchiveAlbumSort: "date desc",
         Jukebox: false,
@@ -69,10 +70,10 @@ angular.module('jamstash.settings.service', [])
     this.ChangeLog = null;
     this.Messages = [];
 
-    this.BaseURL = function () { return this.settings.Server + '/rest'; };
-    this.BaseParams = function () { return 'u=' + this.settings.Username + '&p=' + this.settings.Password + '&f=' + this.settings.Protocol + '&v=' + this.settings.ApiVersion + '&c=' + this.settings.ApplicationName; };
-    this.BaseJSONParams = function () { return 'u=' + this.settings.Username + '&p=' + this.settings.Password + '&f=json&v=' + this.settings.ApiVersion + '&c=' + this.settings.ApplicationName; };
-})
+    this.BaseURL = function () { return this.settings.Server.replace(/\/+$/, '') + '/rest'; };
+    this.BaseParams = function () { var s = this.settings; return 'u=' + encodeURIComponent(s.Username) + '&p=' + encodeURIComponent(s.Password) + '&f=' + encodeURIComponent(s.Protocol) + '&v=' + encodeURIComponent(s.ApiVersion) + '&c=' + encodeURIComponent(s.ApplicationName); };
+    this.BaseJSONParams = function () { var s = this.settings; return 'u=' + encodeURIComponent(s.Username) + '&p=' + encodeURIComponent(s.Password) + '&f=json&v=' + encodeURIComponent(s.ApiVersion) + '&c=' + encodeURIComponent(s.ApplicationName); };
+}])
 
 .factory('json', ['$http', function ($http) { // Deferred loading
     'use strict';

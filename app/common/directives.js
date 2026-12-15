@@ -100,7 +100,7 @@ angular.module('JamStash')
    return {
       link: function(scope, element, attrs) {
          element.bind('error', function() {
-            element.attr('src', '/images/albumdefault_160.jpg'); // set default image
+            if (!/albumdefault_160\./.test(element.attr('src') || '')) { element.attr('src', 'images/albumdefault_160.jpg'); } // set default image
          });
        }
    }

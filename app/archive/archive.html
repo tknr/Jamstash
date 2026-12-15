@@ -1,6 +1,7 @@
 <!-- Start: Archive Tab -->
 <div class="tabcontent">
     <div id="tabArchive">
+        <div class="route-toolbar">
         <div class="actions floatleft">
         </div>
         <div class="subactions floatleft">
@@ -9,6 +10,8 @@
             <a href="" class="button" id="action_SelectNone" title="Select None" ng-click="selectNone()">None</a>
             <a href="" class="button" id="action_AddToQueue" title="Add To Queue" ng-click="addSelectedSongsToQueue()">+ Queue</a>
         </div>
+        </div>
+        <div class="js-panes" ng-class="{'artists-open': layout.artistsOpen}">
         <div id="ArchiveContainer" class="lgsection" split>
             <div id="right-component" class="lgcolumn">
                 <ul class="actionlist">
@@ -59,7 +62,7 @@
                 </ul>
             </div>
         </div>
-        <div id="left-component" class="smcolumn noselect" tabindex="0">
+        <div id="left-component" class="smcolumn noselect" tabindex="0" ng-show="layout.artistsOpen" ng-click="closeLibraryAfterSelection($event)">
                 <!--<select class="" id="Collections" ng-disabled="!loadedCollection" ng-model="selectedCollection" title="Select Collection" ng-options="o for o in AllCollections"></select>-->
                 <div class="leftactions">
                     <a href="" class="button" id="action_ToggleArtists" ng-click="toggleArtists()" title="Toggle Artists"><img src="images/arrow_right_gl_8x8.png" /></a>
@@ -88,6 +91,7 @@
                     </li>
                 </ul>
             </div>
+        </div><!-- js-panes -->
     </div>
 <div class="clear"></div>
 </div>

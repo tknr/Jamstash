@@ -11,7 +11,8 @@ angular.module('jamstash.subsonic.controller', [
     'jamstash.persistence',
     'jamstash.breadcrumbs.directive',
     'jamstash.breadcrumbs.service',
-    'jamstash.selectedsongs'
+    'jamstash.selectedsongs',
+    'jamstash.playlist.export'
 ]).controller('SubsonicController', [
     '$scope',
     '$rootScope',
@@ -27,6 +28,7 @@ angular.module('jamstash.subsonic.controller', [
     'persistence',
     'breadcrumbs',
     'SelectedSongs',
+    'playlistExporter',
     function (
         $scope,
         $rootScope,
@@ -41,7 +43,8 @@ angular.module('jamstash.subsonic.controller', [
         player,
         persistence,
         breadcrumbs,
-        SelectedSongs
+        SelectedSongs,
+        playlistExporter
     ) {
         'use strict';
 
@@ -559,13 +562,63 @@ angular.module('jamstash.subsonic.controller', [
             $scope.selectedPodcast = null;
         };
 
+        // Fetch raw metadata; mapSongs intentionally discards the filesystem path.
+        $scope.playlistExport = {open: false};
+        var exportRequest = 0;
+        $scope.closePlaylistExport = function () {
+            exportRequest++;
+            $scope.playlistExport.open = false;
+            $scope.playlistExport.busy = false;
+            $scope.playlistExport.playlist = null;
+        };
+        $scope.$watch('selectedPlaylist', function (id, previous) {
+            if (id !== previous) { $scope.closePlaylistExport(); }
+        });
+        $scope.$on('$destroy', function () { exportRequest++; });
         $scope.exportPlaylist = function () {
-            if (!$scope.selectedPlaylist) {
+            if ($scope.selectedPlaylist == null) {
                 notifications.updateMessage('Please select a playlist to export.');
                 return;
             }
-            window.open(globals.settings.Server + '/exportPlaylist.view?id=' + $scope.selectedPlaylist, '_blank');
+            // Read the saved defaults every time. Dialog edits never change global settings.
+            var state = $scope.playlistExport = playlistExporter.preferences(globals.settings.PlaylistExport);
+            var request = ++exportRequest;
+            state.open = true; state.busy = true; state.error = ''; state.playlist = null;
+            subsonic.getPlaylistForExport($scope.selectedPlaylist).then(function (playlist) {
+                if (request !== exportRequest) { return; }
+                state.playlist = playlist;
+            }, function () {
+                if (request !== exportRequest) { return; }
+                state.error = 'Could not retrieve playlist metadata from the REST API.';
+            }).finally(function () {
+                if (request === exportRequest) { state.busy = false; }
+            });
         };
+        $scope.savePlaylistExport = function (share) {
+            var state = $scope.playlistExport;
+            if (!state.playlist || state.busy) { return; }
+            state.error = '';
+            try {
+                var content = playlistExporter.generate(state.playlist, state);
+                var name = playlistExporter.filename(state.playlist.name, state.extension);
+                if (share && $window.navigator.share && $window.File) {
+                    var file = new $window.File([content], name, {type: 'text/plain'});
+                    var data = {files: [file]};
+                    if (!$window.navigator.canShare || $window.navigator.canShare(data)) {
+                        $window.navigator.share(data).catch(function (err) {
+                            if (err.name !== 'AbortError') {
+                                $scope.$evalAsync(function () { state.error = 'Sharing failed. Use Save file instead.'; });
+                            }
+                        });
+                        return;
+                    }
+                    state.error = 'File sharing not supported. Use Save file instead.';
+                    return;
+                }
+                playlistExporter.download(name, content);
+            } catch (err) { state.error = err.message; }
+        };
+        $scope.canSharePlaylist = !!($window.navigator.share && $window.File);
 
         $scope.downloadPlaylist = function () {
             if (!$scope.selectedPlaylist) {
@@ -711,6 +764,12 @@ angular.module('jamstash.subsonic.controller', [
         /**
          * Change the order of playlists through jQuery UI's sortable
          */
+        $scope.movePlaylistSong = function (index, delta) {
+            var to = index + delta;
+            if (to >= 0 && to < $scope.song.length) {
+                $scope.song.splice(to, 0, $scope.song.splice(index, 1)[0]);
+            }
+        };
         $scope.dragStart = function (event, ui) {
             ui.item.data('start', ui.item.index());
         };
@@ -723,7 +782,7 @@ angular.module('jamstash.subsonic.controller', [
         /* Launch on Startup */
         $scope.searching = {
             query: '',
-            typeId: globals.settings.DefaultSearchType,
+            typeId: typeof globals.settings.DefaultSearchType === 'object' ? globals.settings.DefaultSearchType.id : globals.settings.DefaultSearchType,
             types: globals.SearchTypes
         };
         $scope.genrePlaylists = [];

@@ -5,7 +5,10 @@
     <meta name="description" content="HTML5 Audio Streamer for Subsonic, Archive.org browsing and streaming">
     <meta name="keywords" content="Subsonic, Archive.org, Live Music Archive, HTML5 Audio, Music Streaming, Live Music">
     <meta property="og:image" content="http://jamstash.com/images/fbpreview.png"/>
-    <meta name=viewport content="width=device-width, initial-scale=1">
+    <meta name=viewport content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="images/pwa-180.png">
+    <meta name="theme-color" content="#30343b">
     <title ng-bind="Page.title()">Jamstash</title>
     <link href="images/favicon_32x32.png" rel="shortcut icon" />
     <link rel="icon" href="images/favicon_48x48.png" sizes="48x48"/>
@@ -16,8 +19,6 @@
     <!-- endbower -->
     <!-- endbuild -->
     <link href="styles/Style.css" rel="stylesheet" type="text/css" data-name="main" />
-    <link href="styles/Mobile.css" rel="stylesheet" type="text/css" data-name="main" />
-    <link href="" rel="stylesheet" type="text/css" data-name="theme" />
     <!-- build:css(app) styles/concat.min.css -->
     <link rel="stylesheet" href="player/player.css" />
     <link rel="stylesheet" href="queue/queue.css" />
@@ -25,18 +26,21 @@
     <link rel="stylesheet" href="player/repeat-directive/repeat-directive.css" />
     <link rel="stylesheet" href="subsonic/breadcrumbs-directive/breadcrumbs-directive.css" />
     <!-- endbuild -->
+    <link href="styles/Mobile.css" rel="stylesheet" type="text/css" data-name="main" />
+    <link href="" rel="stylesheet" type="text/css" data-name="theme" />
 </head>
 <body>
-    <div id="container">
+    <div id="container" ng-class="{'queue-open': layout.queueOpen}">
         <div id="header">
             <div id="messages">
                 <span ng-attr-id="{{ 'msg_' + $index }}" class="message" ng-repeat="item in Messages track by $index" ng-bind-html="item"></span>
             </div>
             <div id="loading" ng-show="loading.isLoading"></div>
-            <a id="jslogo" title="Jamstash" class="showQueue" href=""></a>
+            <a id="jslogo" title="Jamstash" class="showQueue" href="#/library"></a>
             <a id="sslogo" target="_blank" ng-show="settings.Server" ng-href="{{settings.Server}}" title="{{settings.Server}}"></a>
             <div id="globalactions">
-                <a href="" class="button" ng-click="toggleQueue()" title="Pin Queue"><img src="images/arrow_right_gl_8x8.png" /></a>
+                <button type="button" ng-show="!isActive('/settings')" ng-click="toggleArtists()" aria-controls="left-component" ng-attr-aria-expanded="{{layout.artistsOpen}}">Browse</button>
+                <button type="button" ng-click="toggleQueue()" aria-controls="SideBar" ng-attr-aria-expanded="{{layout.queueOpen}}">Queue</button>
             </div>
             <div id="nav">
                 <ul class="tabs">
@@ -54,7 +58,7 @@
 
             <div class="clear"></div>
         </div><!-- end #content -->
-        <div id="SideBar" ng-include src="'queue/queue.html'" ng-controller="QueueController as vm">
+        <div id="SideBar" ng-show="layout.queueOpen" ng-include src="'queue/queue.html'" ng-controller="QueueController as vm">
             <!--
             <div id="NowPlaying">
                 <div class="header"><img src="images/rss_12x12.png" /> Now Playing</div>
@@ -68,7 +72,7 @@
             -->
         </div>
         <!-- Player -->
-        <div ng-include src="'player/player.html'" ng-controller="PlayerController"></div>
+        <div id="player-host" ng-include src="'player/player.html'" ng-controller="PlayerController"></div>
     </div> <!-- End container -->
     <!-- build:js({.,app}) scripts/vendor.min.js -->
     <!-- bower:js -->
@@ -93,6 +97,7 @@
     <!-- our scripts -->
     <!-- build:js(app) scripts/scripts.min.js -->
     <script src="app.js"></script>
+    <script src="pwa.js"></script>
     <script src="settings/settings.js"></script>
     <script src="settings/settings-service.js"></script>
     <script src="common/model-service.js"></script>
@@ -105,6 +110,7 @@
     <script src="common/selectedsongs-service.js"></script>
     <script src="subsonic/subsonic.js"></script>
     <script src="subsonic/subsonic-service.js"></script>
+    <script src="subsonic/playlist-export.js"></script>
     <script src="subsonic/breadcrumbs-directive/breadcrumbs-service.js"></script>
     <script src="subsonic/breadcrumbs-directive/breadcrumbs-directive.js"></script>
     <script src="archive/archive.js"></script>

@@ -396,3 +396,8 @@ label
 .ui-state-hover { background-color: #1a1a1a; }
 .ui-state-highlight { background-color: #252525; }
 .ui-state-error { background-color: #eaa; }
+
+/* Responsive overlays use opaque theme colors. */
+#SideBar, .js-panes .smcolumn { background-color: #2e2e2e; margin-bottom: 0; }
+.export-dialog { background: #292929; color: #eee; }
+.export-error { color: #ffb3a8; }

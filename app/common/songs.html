@@ -5,6 +5,8 @@
         <a class="play" href="" title="Play this song" ng-click="playSong(o)" stop-event="click,dblclick"></a>
         <!--<a class="download" href="" title="Download Song" ng-click="download(o.id)" stop-event="click,dblclick"></a>-->
         <a href="" title="Star" ng-class="{'favorite': o.starred, 'rate': !o.starred}" ng-click="toggleStar(o)" stop-event="click,dblclick"></a>
+        <button type="button" class="queue-move" ng-if="selectedPlaylist != null" ng-disabled="$first" aria-label="Move up" ng-click="movePlaylistSong($index, -1)" stop-event="click,dblclick">↑</button>
+        <button type="button" class="queue-move" ng-if="selectedPlaylist != null" ng-disabled="$last" aria-label="Move down" ng-click="movePlaylistSong($index, 1)" stop-event="click,dblclick">↓</button>
         <div class="clear"></div>
     </div>
     <div class="track floatleft" ng-bind-html="o.track"></div>

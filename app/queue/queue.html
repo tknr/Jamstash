@@ -41,6 +41,9 @@
                 ng-class="{'selected': song.selected, 'playing': vm.isPlayingSong(song)}"
             >
                 <div class="itemactions">
+                    <button type="button" class="queue-play" title="Play song" aria-label="Play song" ng-click="vm.playSong(song)" stop-event="click,dblclick">▶</button>
+                    <button type="button" class="queue-move" title="Move up" aria-label="Move up" ng-disabled="$first" ng-click="vm.moveSong($index, $index - 1)" stop-event="click,dblclick">↑</button>
+                    <button type="button" class="queue-move" title="Move down" aria-label="Move down" ng-disabled="$last" ng-click="vm.moveSong($index, $index + 1)" stop-event="click,dblclick">↓</button>
                     <a
                         class="remove"
                         href=""

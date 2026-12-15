@@ -199,6 +199,7 @@ function persistenceService(_, globals, player, notifications, locker, json, jam
 
     function upgradeVersion(currentVersion, finalVersion) {
         var settings = locker.get(SETTINGS);
+        if (!settings) { locker.put(VERSION, finalVersion); return; }
         // Apply all upgrades older than the final version and newer than the current
         var allUpgrades = _.filter(jamstashVersionChangesets.versions, function (toApply) {
             var olderOrEqualToFinal = utils.checkVersion(finalVersion, toApply.version);
