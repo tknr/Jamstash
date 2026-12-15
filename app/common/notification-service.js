@@ -26,10 +26,10 @@ angular.module('jamstash.notifications', ['jamstash.player.service', 'jamstash.u
         }
     };
     this.hasPermission = function () {
-        return !$window.Notify.needsPermission();
+        return !!($window.Notify && $window.Notify.isSupported() && !$window.Notify.needsPermission());
     };
     this.isSupported = function () {
-        return window.Notify.isSupported();
+        return !!($window.Notify && $window.Notify.isSupported());
     };
 
     this.showNotification = function (song) {

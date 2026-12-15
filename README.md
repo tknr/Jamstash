@@ -1,3 +1,5 @@
+> Responsive / API playlist export preview: see [README.ja.md](README.ja.md) for changes, deployment and test limitations.
+
 [![Dependency Status](https://www.versioneye.com/user/projects/55545c4c774ff250e20000ba/badge.svg?style=flat)](https://www.versioneye.com/user/projects/55545c4c774ff250e20000ba)
 
 Jamstash - HTML5 Music Streamer

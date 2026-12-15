@@ -23,7 +23,10 @@ angular.module('jamstash.player.service', ['ngLodash'])
             repeatValues: ["queue", "song", "none"]
         },
 
+        onPlaybackCommand: null,
+
         play: function (song) {
+            if (!song) { return; }
             // Find the song's index in the queue, if it's in there
             var index = player.indexOfSong(song);
             player._playingIndex = (index !== undefined) ? index : -1;
@@ -33,15 +36,18 @@ angular.module('jamstash.player.service', ['ngLodash'])
                 player.restart();
             } else {
                 player._playingSong = song;
+                if (player.onPlaybackCommand) { player.onPlaybackCommand('song', song); }
             }
         },
 
         togglePause: function () {
+            if (player.onPlaybackCommand && !player._playingSong && player.queue.length) { player.playFirstSong(); return; }
             if (player.pauseSong) {
                 player.pauseSong = false;
             } else {
                 player.pauseSong = true;
             }
+            if (player.onPlaybackCommand) { player.onPlaybackCommand(player.pauseSong ? 'pause' : 'play'); }
         },
 
         playFirstSong: function () {
@@ -56,6 +62,7 @@ angular.module('jamstash.player.service', ['ngLodash'])
 
         restart: function () {
             player.restartSong = true;
+            if (player.onPlaybackCommand) { player.onPlaybackCommand('restart'); }
         },
 
         // Called from the player directive at the end of the current song

@@ -40,6 +40,7 @@ function QueueController(
         emptyQueue                  : emptyQueue,
         isPlayingSong               : isPlayingSong,
         playSong                    : player.play,
+        moveSong                    : player.reorderQueue,
         removeSelectedSongsFromQueue: removeSelectedSongsFromQueue,
         removeSongFromQueue         : player.removeSong,
         selectAll                   : selectAll,

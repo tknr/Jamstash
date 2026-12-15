@@ -45,7 +45,7 @@ module.exports = function (config) {
     ],
 
     // list of files / patterns to exclude
-    // exclude: ['app/vendor/**/*.js'],
+    exclude: ['app/sw.js', 'app/pwa.js'],
 
     preprocessors: {
       'app/**/!(*_test).js': ['coverage'],

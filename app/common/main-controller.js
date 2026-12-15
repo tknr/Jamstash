@@ -52,6 +52,7 @@ angular.module('JamStash')
                 globals.settings[key] = val;
             });
         }
+        if (globals.settings.DefaultSearchType && typeof globals.settings.DefaultSearchType === 'object') { globals.settings.DefaultSearchType = globals.settings.DefaultSearchType.id; }
         if (utils.getValue("SavedCollections")) { globals.SavedCollections = utils.getValue("SavedCollections").split(","); }
         if (utils.getValue("DefaultCollection")) { globals.DefaultCollection = utils.getValue("DefaultCollection"); }
         if (globals.settings.Debug) { console.log('Loaded Settings: ' + JSON.stringify(globals.settings, null, 2)); }
@@ -101,41 +102,35 @@ angular.module('JamStash')
     $scope.$watchCollection(function () {
         return player.queue;
     }, function(newQueue) {
-        if (newQueue !== undefined && newQueue.length > 0 && globals.settings.ShowQueue) {
+        if (newQueue !== undefined && newQueue.length > 0 && globals.settings.ShowQueue && !$window.matchMedia('(max-width: 1199px)').matches) {
             $scope.showQueue();
         }
     });
 
-    $rootScope.showQueue = function () {
-        $('#SideBar').css('display', 'block');
-        $('#right-component').removeClass('lgcolumn_expanded');
+    // Pane visibility is state, not inline styles or user-agent sniffing.
+    var narrowLibrary = $window.matchMedia('(max-width: 767px)');
+    var narrowQueue = $window.matchMedia('(max-width: 1199px)');
+    $rootScope.layout = {artistsOpen: !narrowLibrary.matches, queueOpen: false};
+    $rootScope.showQueue = function () { $rootScope.layout.queueOpen = true; };
+    $rootScope.hideQueue = function () { $rootScope.layout.queueOpen = false; };
+    $scope.toggleQueue = function () { $rootScope.layout.queueOpen = !$rootScope.layout.queueOpen; };
+    $rootScope.showArtists = function () { $rootScope.layout.artistsOpen = true; };
+    $rootScope.hideArtists = function () { $rootScope.layout.artistsOpen = false; };
+    $scope.toggleArtists = function () { $rootScope.layout.artistsOpen = !$rootScope.layout.artistsOpen; };
+    $scope.closeLibraryAfterSelection = function (event) {
+        if (narrowLibrary.matches && $(event.target).closest('li.item').length) { $rootScope.hideArtists(); }
     };
-    $rootScope.hideQueue = function () {
-        $('#SideBar').css('display', 'none');
-        $('#right-component').addClass('lgcolumn_expanded');
-    };
-    $scope.toggleQueue = function () {
-        if ($('#SideBar').css('display') === 'none') {
-            $rootScope.showQueue();
-        } else {
-            $rootScope.hideQueue();
-        }
-    };
-    $rootScope.showArtists = function () {
-        $('#left-component').css('display', '');
-        $('#right-component').removeClass('lgcolumn_expandedleft');
-    };
-    $rootScope.hideArtists = function () {
-        $('#left-component').css('display', 'none');
-        $('#right-component').addClass('lgcolumn_expandedleft');
-    };
-    $scope.toggleArtists = function () {
-        if ($('#left-component').css('display') == 'none') {
-            $rootScope.showArtists();
-        } else {
-            $rootScope.hideArtists();
-        }
-    };
+    function onLibraryWidth(event) {
+        $scope.$evalAsync(function () { $rootScope.layout.artistsOpen = !event.matches; });
+    }
+    function onQueueWidth(event) {
+        $scope.$evalAsync(function () { $rootScope.layout.queueOpen = !event.matches && globals.settings.ShowQueue; });
+    }
+    narrowLibrary.addListener(onLibraryWidth);
+    narrowQueue.addListener(onQueueWidth);
+    $scope.$on('$destroy', function () {
+        narrowLibrary.removeListener(onLibraryWidth); narrowQueue.removeListener(onQueueWidth);
+    });
 
     $scope.fancyboxOpenImage = function (url) {
         $.fancybox.open({
@@ -184,7 +179,7 @@ angular.module('JamStash')
         if (e.isDefaultPrevented() ||
             e.repeat ||
             e.altKey || e.metaKey || e.ctrlKey ||
-            (e.target && _.contains(['input', 'textarea', 'select'], e.target.tagName.toLowerCase()))) {
+            (e.target && _.contains(['input', 'textarea', 'select', 'button', 'a'], e.target.tagName.toLowerCase()))) {
           return;
         }
 
@@ -192,6 +187,7 @@ angular.module('JamStash')
         if (globals.settings.Debug) { console.log('Key pressed: ' + key); }
         if (key == "Esc" || key == "Escape") {
             $rootScope.hideQueue();
+            if (narrowLibrary.matches) { $rootScope.hideArtists(); }
         } else if (key == " " || key == "Space") {
             player.togglePause();
         } else if (key == "ArrowLeft" || key == "Left") {
@@ -273,9 +269,7 @@ angular.module('JamStash')
     $scope.loadSettings();
     utils.switchTheme(globals.settings.Theme);
 
-    if(!globals.settings.ShowQueue) {
-        $rootScope.hideQueue();
-    }
+    $rootScope.layout.queueOpen = !!globals.settings.ShowQueue && !narrowQueue.matches;
 
     if ($scope.loggedIn()) {
         //$scope.ping();

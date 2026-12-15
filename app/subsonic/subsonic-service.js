@@ -37,6 +37,7 @@ function subsonicService(
         getGenres: getGenres,
         getMusicFolders: getMusicFolders,
         getPlaylist: getPlaylist,
+        getPlaylistForExport: getPlaylistForExport,
         getPlaylists: getPlaylists,
         getPodcast: getPodcast,
         getPodcasts: getPodcasts,
@@ -408,6 +409,34 @@ function subsonicService(
                 return $q.reject(exception);
             });
         return promise;
+    }
+
+    // Return raw API metadata (including path), not the playback Song model.
+    function getPlaylistForExport(id) {
+        return self.subsonicRequest('getPlaylist.view', {params: {id: id}}).then(function (response) {
+            if (!response.playlist) { return $q.reject({reason: 'Missing playlist metadata.'}); }
+            var playlist = response.playlist;
+            var entries = playlist.entry == null ? [] : [].concat(playlist.entry);
+            // A few API implementations omit path in getPlaylist. Query only missing songs.
+            var pending = Object.create(null);
+            // Sequential fallback avoids flooding servers, and preserves order/duplicates.
+            var chain = $q.when();
+            entries.forEach(function (entry, index) {
+                if (entry && !entry.path && entry.id != null) {
+                    chain = chain.then(function () {
+                        var key = String(entry.id);
+                        if (!pending[key]) {
+                            pending[key] = self.subsonicRequest('getSong.view', {params: {id: entry.id}})
+                                .then(function (r) { return r.song || {}; }, function () { return {}; });
+                        }
+                        return pending[key].then(function (song) {
+                            entries[index] = _.extend({}, song, entry, {path: entry.path || song.path});
+                        });
+                    });
+                }
+            });
+            return chain.then(function () { return _.extend({}, playlist, {entry: entries}); });
+        });
     }
 
     function getPlaylist(id) {

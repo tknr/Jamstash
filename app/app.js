@@ -64,8 +64,8 @@ function authenticationInterceptor($rootScope, $location, $q, globals) {
     };
 }
 
-loadingInterceptor.$inject = ['Loading'];
-function loadingInterceptor(Loading) {
+loadingInterceptor.$inject = ['Loading', '$q'];
+function loadingInterceptor(Loading, $q) {
     return {
         request: function (request) {
             Loading.isLoading = true;
@@ -77,7 +77,7 @@ function loadingInterceptor(Loading) {
         },
         responseError: function (error) {
             Loading.isLoading = false;
-            return error;
+            return $q.reject(error);
         }
     };
 }

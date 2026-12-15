@@ -1,0 +1,36 @@
+const assert = require('node:assert/strict');
+const ex = require('../app/subsonic/playlist-export.js');
+const tracks = [{id:'a',artist:'日本語',title:'曲\n名',duration:42,path:'日本語/曲.mp3'},{id:'a',title:'曲',path:'日本語/曲.mp3'}];
+const p = {name:'DJ:選曲',songCount:2,entry:tracks};
+assert.equal(ex.generate(p), '#EXTM3U\n#EXTINF:42,日本語 - 曲 名\n日本語/曲.mp3\n#EXTINF:-1,曲\n日本語/曲.mp3\n');
+assert.equal(ex.generate(p,{mode:'posix',root:'/mnt/music/',extended:false}),'#EXTM3U\n/mnt/music/日本語/曲.mp3\n/mnt/music/日本語/曲.mp3\n');
+assert.equal(ex.mapPath('A/B.mp3',{mode:'windows',root:'M:\\Music\\'}),'M:\\Music\\A\\B.mp3');
+assert.equal(ex.mapPath('A/B.mp3',{mode:'windows',root:'\\\\server\\music'}),'\\\\server\\music\\A\\B.mp3');
+assert.equal(ex.generate({entry:tracks[0],songCount:1}).split('\n').length,4);
+assert.equal(ex.generate({songCount:0}),'#EXTM3U\n');
+assert.throws(()=>ex.generate({songCount:3,entry:tracks}),/Incomplete/);
+assert.throws(()=>ex.generate({entry:[{path:'a\n#EXTINF:1,x'}]}),/invalid/);
+assert.throws(()=>ex.generate({entry:[{path:'https://server/rest/stream.view?p=secret'}]}),/invalid/);
+assert.throws(()=>ex.generate({entry:[{id:'a'}]}),/invalid/);
+assert.throws(()=>ex.mapPath('/a/b',{mode:'posix',root:'/music'}),/absolute/);
+assert.equal(ex.filename('DJ:選曲','m3u8'),'DJ_選曲.m3u8');
+assert.equal(ex.filename('CON','m3u'),'playlist-CON.m3u');
+console.log('PASS: 13 playlist export assertions');
+
+// Saved preferences are backward-compatible, copied, and validated before saving.
+const defaults = {extension:'m3u8', mode:'original', root:'', extended:true};
+assert.deepEqual(ex.preferences(), defaults);
+assert.deepEqual(ex.preferences({extension:'bad', mode:'bad', root:null, extended:false}), {...defaults, extended:false});
+const saved = {extension:'m3u',mode:'posix',root:'/home/music/',extended:false};
+const dialog = ex.preferences(saved);
+dialog.root = '/tmp'; dialog.extension = 'm3u8';
+assert.deepEqual(ex.preferences(saved), saved);
+assert.deepEqual(ex.validatePreferences({...saved,root:'  /home/music/  '}),saved);
+assert.equal(ex.validatePreferences({mode:'original',root:'relative'}).root,'relative');
+assert.equal(ex.validatePreferences({mode:'windows',root:'M:\\Music'}).root,'M:\\Music');
+assert.equal(ex.validatePreferences({mode:'windows',root:'\\\\server\\music'}).root,'\\\\server\\music');
+assert.throws(()=>ex.validatePreferences({mode:'posix',root:''}),/valid music library root/);
+assert.throws(()=>ex.validatePreferences({mode:'posix',root:'relative'}),/absolute Linux/);
+assert.throws(()=>ex.validatePreferences({mode:'windows',root:'relative'}),/Windows drive or UNC/);
+assert.throws(()=>ex.validatePreferences({mode:'posix',root:'/a\n/b'}),/valid music library root/);
+console.log('PASS: 11 saved export preference assertions');
