@@ -21,6 +21,7 @@
     <link href="styles/Style.css" rel="stylesheet" type="text/css" data-name="main" />
     <!-- build:css(app) styles/concat.min.css -->
     <link rel="stylesheet" href="player/player.css" />
+    <link rel="stylesheet" href="player/dj.css" />
     <link rel="stylesheet" href="queue/queue.css" />
     <link rel="stylesheet" href="subsonic/subsonic.css" />
     <link rel="stylesheet" href="player/repeat-directive/repeat-directive.css" />
@@ -41,6 +42,7 @@
             <div id="globalactions">
                 <button type="button" ng-show="!isActive('/settings')" ng-click="toggleArtists()" aria-controls="left-component" ng-attr-aria-expanded="{{layout.artistsOpen}}">Browse</button>
                 <button type="button" ng-click="toggleQueue()" aria-controls="SideBar" ng-attr-aria-expanded="{{layout.queueOpen}}">Queue</button>
+                <button type="button" dj-mode title="DJ Mode 0.1" aria-haspopup="dialog">DJ</button>
             </div>
             <div id="nav">
                 <ul class="tabs">
@@ -117,6 +119,7 @@
     <script src="archive/archive-service.js"></script>
     <script src="player/player.js"></script>
     <script src="player/player-directive.js"></script>
+    <script src="player/dj.js"></script>
     <script src="player/player-service.js"></script>
     <script src="player/repeat-directive/repeat-directive.js"></script>
     <script src="queue/queue.js"></script>

@@ -66,6 +66,7 @@ angular.module('jamstash.player.directive', ['jamstash.player.service', 'jamstas
                 }
             }
             function play() {
+                if (player.djActive) { syncPaused(true); return; }
                 if (!song || destroyed) { syncPaused(true); return; }
                 setError('');
                 if (globals.settings.Jukebox) {
@@ -108,6 +109,7 @@ angular.module('jamstash.player.directive', ['jamstash.player.service', 'jamstas
                 }
             }
             function command(name, item) {
+                if (player.djActive && name !== "pause") { return; }
                 if (name === 'song') {
                     var load = player.loadSong; player.loadSong = false; loadSong(item, load);
                 } else if (name === 'play') { play(); }
@@ -130,11 +132,12 @@ angular.module('jamstash.player.directive', ['jamstash.player.service', 'jamstas
                 }
             });
             listen(audio, 'ended', function () {
+                if (player.djActive) { return; }
                 syncPaused(true);
                 if (player.settings.repeat === 'none' && player.isLastSongPlaying() && globals.settings.AutoPlay && isSubsonic(song)) {
                     var finished = song;
                     subsonic.getRandomSongs().then(function (songs) {
-                        if (!destroyed && song === finished && audio.ended && songs.length) {
+                        if (!player.djActive && !destroyed && song === finished && audio.ended && songs.length) {
                             player.addSongs(songs).songEnded(); notifications.updateMessage('Auto Play Activated...', true);
                         }
                     }, function () { setError('Could not load more tracks.'); });
@@ -156,7 +159,7 @@ angular.module('jamstash.player.directive', ['jamstash.player.service', 'jamstas
             scope.toggleMute = function () { audio.muted = !audio.muted; state.muted = audio.muted; };
             function action(name, fn) {
                 if (!media || !media.setActionHandler) { return; }
-                try { media.setActionHandler(name, fn); actions.push(name); } catch (_) { /* browser action not supported */ }
+                try { media.setActionHandler(name, function (event) { if (!player.djActive) { fn(event); } }); actions.push(name); } catch (_) { /* browser action not supported */ }
             }
             action('play', play); action('pause', pause);
             action('previoustrack', function () { player.previousTrack(); refresh(); });

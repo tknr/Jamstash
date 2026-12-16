@@ -176,6 +176,7 @@ angular.module('JamStash')
         return true;
     };
     $scope.processKeyEvent = function (e) {
+        if (player.djActive) { return; }
         if (e.isDefaultPrevented() ||
             e.repeat ||
             e.altKey || e.metaKey || e.ctrlKey ||

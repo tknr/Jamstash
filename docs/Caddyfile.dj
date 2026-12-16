@@ -1,0 +1,18 @@
+# Standalone config. Do not overwrite an existing Caddyfile.
+{
+    auto_https disable_redirects
+}
+
+https://192.168.11.2:8443 {
+    bind 192.168.11.2
+    tls internal
+
+    handle /rest/* {
+        reverse_proxy 127.0.0.1:4040
+    }
+
+    handle {
+        root * /srv/jamstash-dj
+        file_server
+    }
+}
