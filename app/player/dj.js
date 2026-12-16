@@ -1,4 +1,4 @@
-/* DJ 0.1. Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.1 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -84,12 +84,20 @@
             '<button class="load">Load ' + side + '</button></div>' +
             '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
+            '<div class="dj-wave" title="Click or tap to seek">' +
+            '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
+            '<i class="dj-flag" hidden>C</i><i class="dj-flag" hidden>1</i><i class="dj-flag" hidden>2</i>' +
+            '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i></div>' +
+            '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
+            '<button class="dj-use" hidden>Use BPM</button><button class="dj-scan">Scan</button></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
             '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
             '<button class="hold">CUE</button><span class="mark"></span></div>' +
             '<div><button class="pad">1</button><button class="pad">2</button>' +
             '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
-            '<div><label>BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
+            '<div><label>Original BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
+            '<button class="dj-half" aria-label="Halve original BPM">÷2</button>' +
+            '<button class="dj-double" aria-label="Double original BPM">×2</button>' +
             '<button class="tap">Tap</button><button class="sync">Sync</button></div>' +
             '<div><output class="percent"></output><select class="span" aria-label="Pitch range">' +
             '<option value="6">±6%</option><option value="8" selected>±8%</option>' +
@@ -103,7 +111,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.1</b><button>Exit DJ</button></header>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.1</b><button>Exit DJ</button></header>' +
             '<aside role="status"></aside><main>' + deckHTML('A') + deckHTML('B') +
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
@@ -139,21 +147,146 @@
             var lockProp = 'preservesPitch' in audio ? 'preservesPitch' : 'mozPreservesPitch';
             lock.disabled = !(lockProp in audio);
             lock.checked = !lock.disabled;
+            var wave = get('dj-wave'), canvas = get('dj-peaks'), needle = get('dj-needle');
+            var info = get('dj-info'), use = get('dj-use'), scan = get('dj-scan');
+            var cancelScan, requested = false, edited = false, sourceSeconds, animation;
+            var markers = el.querySelectorAll('.dj-flag');
+
+            function duration() {
+                return isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sourceSeconds;
+            }
+            function position() {
+                var fraction = audio.currentTime / duration() || 0;
+                needle.style.left = Math.min(100, fraction * 100) + '%';
+            }
+            function move() {
+                animation = null;
+                if (closed || audio.paused || audio.ended) { return; }
+                position();
+                animation = window.requestAnimationFrame(move);
+            }
+            function flags() {
+                var times = marks ? [marks.cue].concat(marks.hot) : [];
+                Array.prototype.forEach.call(markers, function (marker, i) {
+                    var t = times[i];
+                    marker.hidden = t == null || !duration() || t > duration();
+                    if (!marker.hidden) {
+                        marker.style.left = Math.min(98, t * 100 / duration()) + '%';
+                        marker.title = clock(t);
+                    }
+                });
+            }
+            function plot(data) {
+                var pen = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+                pen.clearRect(0, 0, w, h);
+                if (!data) { return; }
+                var peaks = data.peaks;
+                var gradient = pen.createLinearGradient(0, 0, 0, h);
+                gradient.addColorStop(0, index ? '#ff942e' : '#23bacb');
+                gradient.addColorStop(0.5, index ? '#ffe1be' : '#aefaff');
+                gradient.addColorStop(1, index ? '#ff942e' : '#23bacb');
+                pen.fillStyle = gradient;
+                for (var x = 0; x < w; x += 2) {
+                    var bin = Math.floor(x * peaks.length / w);
+                    var amplitude = Math.max(peaks[bin], peaks[bin + 1] || 0) / 255;
+                    var height = Math.max(1, Math.round(amplitude * (h - 10)));
+                    pen.fillRect(x, (h - height) / 2, 1.65, height);
+                }
+            }
+            function showEstimate() {
+                var estimate = marks.analysis.bpm;
+                info.textContent = estimate ? 'Detected ' + estimate.toFixed(2) + ' BPM' : 'No steady beat · use Tap';
+                if (estimate && marks.analysis.windowStart != null) {
+                    info.textContent += ' · from ' + clock(marks.analysis.windowStart);
+                }
+                use.hidden = !estimate || Number(bpm.value) === estimate;
+            }
+            function finishScan() {
+                cancelScan = null;
+                scan.textContent = 'Rescan';
+            }
+            function abortScan() {
+                if (cancelScan) { cancelScan(); }
+                finishScan();
+            }
+            function analyse(force) {
+                if (closed || !marks || (!force && requested)) { return; }
+                var seconds = duration(), token = serial;
+                if (!seconds) { info.textContent = 'Waiting for duration'; return; }
+                requested = true;
+                if (!force && marks.analysis && Math.abs(marks.analysis.seconds - seconds) <= Math.max(2, seconds * 0.02)) {
+                    plot(marks.analysis);
+                    // A 0.2 miss gets one new scan. Preserve successful scans and manual BPM.
+                    if (marks.analysis.bpm || marks.analysis.scanVersion >= 2) {
+                        showEstimate(); return;
+                    }
+                }
+                scan.textContent = 'Cancel';
+                info.textContent = 'Queued…';
+                cancelScan = window.JamstashAnalyse(audio.src, seconds, function (message) {
+                    if (token === serial && info.textContent !== message) { info.textContent = message; }
+                }, function (data) {
+                    if (closed || token !== serial) { return; }
+                    finishScan();
+                    marks.analysis = data;
+                    if (data.bpm && !edited && !bpm.value && !marks.bpm) {
+                        bpm.value = data.bpm;
+                        marks.bpm = data.bpm;
+                        rate();
+                    }
+                    plot(data); showEstimate(); save();
+                }, function (reason) {
+                    if (closed || token !== serial) { return; }
+                    finishScan(); info.textContent = reason;
+                });
+            }
+            scan.onclick = function () {
+                if (cancelScan) { abortScan(); info.textContent = 'Cancelled'; }
+                else { analyse(true); }
+            };
+            use.onclick = function () {
+                if (!marks || !marks.analysis || !marks.analysis.bpm) { return; }
+                bpm.value = marks.analysis.bpm;
+                bpm.onchange();
+            };
+            wave.onclick = function (e) {
+                if (!marks || !audio.readyState || !duration()) { return; }
+                var rect = wave.getBoundingClientRect();
+                var fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                jump(fraction * duration()); position();
+            };
+
+            function scaleBpm(multiplier) {
+                var value = Math.round(Number(bpm.value) * 100) * multiplier;
+                return value >= 100 && value <= 99900 ? Math.round(value) / 100 : 0;
+            }
+            function correctBpm(multiplier) {
+                var value = scaleBpm(multiplier);
+                if (!value) { return; }
+                bpm.value = value;
+                bpm.onchange();
+            }
+            get('dj-half').onclick = function () { correctBpm(0.5); };
+            get('dj-double').onclick = function () { correctBpm(2); };
             function tempo() { return Number(bpm.value) * audio.playbackRate; }
             function rate() {
+                get('dj-half').disabled = !scaleBpm(0.5);
+                get('dj-double').disabled = !scaleBpm(2);
                 var value = Number(pitch.value);
                 audio.playbackRate = 1 + (value + bend) / 100;
                 if (!lock.disabled) { audio[lockProp] = lock.checked; }
-                get('percent').textContent = (value + bend).toFixed(2) + '%';
-                get('tempo').textContent = tempo() > 0 ? tempo().toFixed(2) + ' BPM' : '— BPM';
+                get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
+                get('tempo').textContent = tempo() > 0 ? 'Now ' + tempo().toFixed(2) + ' BPM' : 'Now — BPM';
             }
             function render() {
+                position();
                 get('time').textContent = clock(audio.currentTime) + ' / ' + clock(audio.duration);
                 seek.disabled = !isFinite(audio.duration) || audio.duration <= 0;
                 if (!seek.disabled) { seek.max = audio.duration; seek.value = audio.currentTime; }
                 play.textContent = preview || audio.paused ? 'Play' : 'Pause';
             }
             function drawMarks() {
+                flags();
                 get('mark').textContent = clock(marks.cue);
                 get('clearPad').classList.toggle('lit', clearing);
                 Array.prototype.forEach.call(pads, function (pad, i) {
@@ -198,6 +331,12 @@
                     status.textContent = 'HTTPS stream required.'; return;
                 }
                 var token = ++serial;
+                abortScan();
+                requested = edited = false;
+                sourceSeconds = Number(song.duration) || 0;
+                use.hidden = true;
+                info.textContent = 'Loading…';
+                plot(null);
                 stop();
                 field.disabled = true;
                 key = JSON.stringify([url.origin, url.pathname, settings.Username, song.id]);
@@ -206,7 +345,7 @@
                 taps = []; clearing = false; pitch.value = 0; bend = 0;
                 audio.src = url.href;
                 audio.load();
-                marks = null;
+                marks = null; flags();
                 store.read(key, function (saved) {
                     if (closed || serial !== token) { return; }
                     marks = saved || {cue: 0, hot: [], bpm: Number(song.bpm) || null};
@@ -218,7 +357,7 @@
                 if (marks && !audio.error) {
                     field.disabled = false;
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
-                    rate(); render();
+                    rate(); render(); flags(); analyse(false);
                 }
             }
             audio.onloadedmetadata = ready;
@@ -227,7 +366,12 @@
                 field.disabled = true;
                 status.textContent = 'Stream error. Check format, login and CORS.';
             };
-            audio.ontimeupdate = audio.ondurationchange = audio.onplay = audio.onpause = render;
+            audio.ontimeupdate = audio.onpause = render;
+            audio.ondurationchange = function () { render(); flags(); analyse(false); };
+            audio.onplay = function () {
+                render();
+                if (animation == null && window.requestAnimationFrame) { move(); }
+            };
             audio.onwaiting = function () { status.textContent = 'Buffering…'; };
             audio.onplaying = audio.onseeked = function () { status.textContent = ''; };
             seek.oninput = function () { jump(Number(seek.value)); };
@@ -250,10 +394,12 @@
                     else if (jump(marks.hot[i])) { preview = false; start(); }
                 };
             });
-            bpm.oninput = rate;
+            bpm.oninput = function () { edited = true; rate(); };
             bpm.onchange = function () {
                 if (!bpm.validity.valid) { bpm.value = ''; }
+                edited = true;
                 marks.bpm = Number(bpm.value) || null; save(); rate();
+                if (marks.analysis && !cancelScan) { showEstimate(); }
             };
             get('tap').onclick = function () {
                 var now = performance.now();
@@ -286,10 +432,14 @@
                 update: function (id, data) {
                     if (key !== id || !marks) { return; }
                     marks = data;
-                    bpm.value = marks.bpm || '';
+                    if (document.activeElement !== bpm) { bpm.value = marks.bpm || ''; }
+                    if (marks.analysis && !cancelScan) { plot(marks.analysis); showEstimate(); }
                     drawMarks(); rate();
                 },
-                destroy: function () { stop(); audio.removeAttribute('src'); audio.load(); gain.disconnect(); }};
+                destroy: function () {
+                    ++serial; abortScan();
+                    if (animation != null) { window.cancelAnimationFrame(animation); }
+                    stop(); audio.removeAttribute('src'); audio.load(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
         cross.oninput = volume.oninput = mix;

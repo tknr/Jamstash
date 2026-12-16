@@ -42,6 +42,8 @@
 #jam-dj .tracks { width: 30%; flex-shrink: 1; }
 #jam-dj .load { flex: none; }
 #jam-dj .bpm { width: 91px; }
+#jam-dj div .dj-half, #jam-dj div .dj-double { flex: 0 0 44px; }
+#jam-dj .dj-half:disabled, #jam-dj .dj-double:disabled { opacity: .45; cursor: default; }
 #jam-dj input[type=range] { width: 100%; height: 32px; padding: 0; cursor: pointer; }
 #jam-dj label input[type=range] { flex: 1; }
 #jam-dj input[type=checkbox] { width: 18px; height: 18px; }
@@ -60,4 +62,27 @@
 @media (max-height: 460px) {
     #jam-dj header { position: static; }
     #jam-dj footer { flex-direction: row; }
+}
+
+/* Overview lives outside the playback graph. Retain the keyboard seek range. */
+#jam-dj .dj-wave {
+    position: relative; overflow: hidden; height: 76px; width: 100%;
+    background: #0b1119; border-radius: 5px; cursor: crosshair;
+    touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+#jam-dj .dj-peaks { display: block; width: 100%; height: 100%; }
+#jam-dj .dj-needle, #jam-dj .dj-flag { position: absolute; top: 0; bottom: 0; left: 0; }
+#jam-dj .dj-needle { width: 2px; background: white; box-shadow: 0 0 3px #000; pointer-events: none; }
+#jam-dj .dj-flag {
+    border-left: 1px solid #ffe179; font-size: 12px; font-weight: bold;
+    padding: 0 2px; color: #ffe179; text-shadow: 0 1px 2px #000;
+}
+#jam-dj .dj-flag:nth-of-type(n+2) { display: flex; align-items: flex-end; }
+#jam-dj .dj-flag[hidden], #jam-dj .dj-use[hidden] { display: none; }
+#jam-dj .dj-info { flex: 1; font-size: 13px; color: #bdd0df; }
+#jam-dj .dj-analysis button { flex: none; font-size: 14px; height: 34px; }
+#jam-dj .dj-use { color: var(--accent); }
+#jam-dj .tempo { font-size: 17px; font-variant-numeric: tabular-nums; }
+@media (max-height: 780px) {
+    #jam-dj .dj-wave { height: 54px; }
 }

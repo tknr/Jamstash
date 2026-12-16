@@ -17,7 +17,7 @@ html = """
 <button dj-mode>DJ</button>
 <script src="angular.js"></script><script>
 var player={queue:[{name:'One', artist:'Test', url:'tone.wav', id:1,bpm:126},
-                  {name:'Two', artist:'Test', url:'tone.wav', id:2,bpm:120}],
+                  {name:'Two', artist:'Test', url:'tone.wav', id:2}],
             onPlaybackCommand:function(cmd){window.command=cmd}};
 angular.module('jamstash.player.directive',[]).value('player',player).value('globals',{settings:{}});
 var audios=[], gains=[], RealAudio=Audio, realGain=AudioContext.prototype.createGain;
@@ -28,7 +28,7 @@ AudioContext.prototype.createGain=function(){
   g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max.apply(null,a)};
   return g;
 };
-</script><script src="dj.js"></script>
+</script><script src="dj-analysis.js"></script><script src="dj.js"></script>
 <script>angular.bootstrap(document,['jamstash.player.directive'])</script>
 """
 
@@ -39,13 +39,15 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
-    for src in ['app/player/dj.js', 'app/player/dj.css', 'app/styles/Style.css',
+    for src in ['app/player/dj-analysis.js', 'app/player/dj.js', 'app/player/dj.css', 'app/styles/Style.css',
                 'app/styles/Dark.css', 'app/styles/Mobile.css', 'bower_components/angular/angular.js']:
         shutil.copy(src, tmp)
+    Path(tmp, 'player').mkdir()
+    shutil.copy('app/player/dj-worker.js', Path(tmp,'player'))
     Path(tmp, 'index.html').write_text(html)
     with wave.open(str(Path(tmp, 'tone.wav')), 'wb') as f:
         f.setparams((1, 2, 44100, 0, 'NONE', 'raw'))
-        f.writeframes(array('h', [int(12000*math.sin(n*math.pi/50)) for n in range(44100)]).tobytes()*30)
+        f.writeframes(array('h', [int(10000*math.sin(n*math.pi/50) + 20000*math.sin(n*math.pi/315)*math.exp(-(n % 22050)/1800)) for n in range(44100)]).tobytes()*30)
     server = ThreadingHTTPServer(('127.0.0.1', 0), lambda *a: Handler(*a, directory=tmp))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     engine = os.getenv("DJ_BROWSER", "chromium")
@@ -65,6 +67,18 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     for deck in (a,b):
         deck.locator('.load').click()
         deck.locator('.play').click()
+    page.wait_for_function("""Array.from(document.querySelectorAll('.dj-info'))
+        .every(el=>el.textContent.includes('Detected 120.00'))""", timeout=20000)
+    assert a.locator('.bpm').input_value() == '126'
+    assert b.locator('.bpm').input_value() == '120'
+    assert a.locator('.dj-use').is_visible()
+    assert a.locator('.dj-peaks').evaluate(
+        "c=>c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0)")
+    b.locator('.dj-double').click()
+    assert b.locator('.bpm').input_value() == '240'
+    assert page.evaluate("audios[1].playbackRate===1")
+    b.locator('.dj-half').click()
+    assert b.locator('.bpm').input_value() == '120'
     b.locator('.sync').click()
     assert page.evaluate("audios[1].playbackRate===1.05")
     page.wait_for_function("gains.every(g=>g.peak()>0.08)")
@@ -72,6 +86,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.evaluate("v=>{let x=document.querySelector('.cross');x.value=v;x.oninput()}", side*100)
         page.wait_for_function("gains[%d].peak()<0.001 && gains[%d].peak()>0.1" % (2-side,1+side))
     a.locator('.play').click()
+    a.locator('.dj-wave').click()
+    page.wait_for_function("Math.abs(audios[0].currentTime-15)<0.5")
     a.locator('.set').click()
     mark = a.locator('.mark').inner_text()
     a.locator('.pad').first.click()
@@ -83,6 +99,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert a.locator('.mark').inner_text()==mark
     page.click('header button')
     page.wait_for_function("!player.djActive && audios.every(a=>a.paused)")
+    downloads = []
+    page.on('request', lambda r: downloads.append(r.url) if r.resource_type == 'fetch' else None)
     page.reload()
     page.click('[dj-mode]')
     a.locator('.load').click()
@@ -90,6 +108,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     a.locator('.pad.lit').click()
     page.wait_for_function("!audios[0].paused")
     assert a.locator('.mark').inner_text()==mark
+    assert 'Detected 120.00' in a.locator('.dj-info').inner_text()
+    assert not downloads, downloads
     assert not errors, errors
     browser.close()
     server.shutdown()
