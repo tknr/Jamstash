@@ -28,6 +28,37 @@
         return next();
     }
 
+    // Read small blocks without exposing playback's backing store to transfer or
+    // getChannelData(). Average groups of 2/4 frames into ~12 kHz stereo.
+    function compact(buffer, job) {
+        var stride = Math.max(1, Math.round(buffer.sampleRate / 12000));
+        var count = Math.floor(buffer.length / stride), channels = [];
+        var scratch = new Float32Array(stride * 8192), offset = 0;
+        for (var c = 0; c < buffer.numberOfChannels; c++) { channels.push(new Float32Array(count)); }
+        return new Promise(function (resolve, reject) {
+            job.reject = reject;
+            function step() {
+                if (job.cancelled) { reject(Error('Cancelled')); return; }
+                try {
+                    var end = Math.min(count, offset + 8192 * 8);
+                    for (; offset < end; offset += 8192) {
+                        for (var ch = 0; ch < channels.length; ch++) {
+                            buffer.copyFromChannel(scratch, ch, offset * stride);
+                            for (var i = offset, k = 0; i < Math.min(offset + 8192, end); i++) {
+                                var sum = 0;
+                                for (var j = 0; j < stride; j++) { sum += scratch[k++]; }
+                                channels[ch][i] = sum / stride;
+                            }
+                        }
+                    }
+                    if (offset < count) { setTimeout(step, 0); }
+                    else { resolve({channels: channels, sampleRate: buffer.sampleRate / stride}); }
+                } catch (err) { reject(err); }
+            }
+            step();
+        });
+    }
+
     function process(buffer, job) {
         return new Promise(function (resolve, reject) {
             if (job.cancelled) { reject(Error('Cancelled')); return; }
@@ -37,18 +68,21 @@
             job.reject = reject;
             worker.onmessage = function (event) { resolve(event.data); };
             worker.onerror = function () { reject(Error('Worker unavailable')); };
-            var channels = [];
-            for (var i = 0; i < Math.min(2, buffer.numberOfChannels); i++) {
-                channels.push(buffer.getChannelData(i).slice());
+            var channels = buffer.channels || [];
+            if (!buffer.channels) {
+                for (var i = 0; i < Math.min(2, buffer.numberOfChannels); i++) {
+                    channels.push(buffer.getChannelData(i).slice());
+                }
             }
             worker.postMessage({channels: channels, rate: buffer.sampleRate},
                 channels.map(function (c) { return c.buffer; }));
         });
     }
 
-    window.JamstashAnalyse = function (url, seconds, progress, success, failure) {
+    window.JamstashAnalyse = function (source, seconds, progress, success, failure) {
         var job = {progress: progress}, timer, controller;
         function dispose() {
+            source = null;
             clearTimeout(timer);
             if (controller) { controller.abort(); }
             if (job.worker) { job.worker.terminate(); job.worker = null; }
@@ -62,8 +96,12 @@
             timer = setTimeout(function () {
                 if (!job.cancelled) { cancel(); failure('Analysis timed out'); }
             }, 120000);
+            if (typeof source !== 'string') {
+                progress('Reading playback PCM…');
+                return compact(source, job).then(function (data) { return process(data, job); });
+            }
             progress('Reading stream…');
-            return fetch(url, {signal: controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer'})
+            return fetch(source, {signal: controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer'})
                 .then(function (response) { return read(response, job); })
                 .then(function (data) {
                     if (job.cancelled) { throw Error('Cancelled'); }

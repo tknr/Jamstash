@@ -1,4 +1,4 @@
-/* DJ 0.2.5 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.6 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -87,7 +87,8 @@
             '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
             '<div class="dj-engine-row"><label>Engine (next Load) <select class="dj-engine">' +
             '<option value="stream">Stream</option><option value="local">Preload (native)</option>' +
-            '<option value="pcm">PCM (no Key lock)</option></select></label><small class="dj-engine-now">Stream</small></div>' +
+            '<option value="pcm">PCM 24 kHz (Eco)</option>' +
+            '<option value="pcm-hq">PCM 44.1 kHz</option></select></label><small class="dj-engine-now">Stream</small></div>' +
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
             '<div class="dj-wave" title="Click or tap to seek">' +
             '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
@@ -140,9 +141,9 @@
     }
 
     // Alternative engines are selected before Load; never swap a playing deck.
-    // Keep only one full stereo PCM track per page, including an in-flight decode.
-    var localTail = Promise.resolve(), pcmOwner = null;
-    var compressedLimit = 40 * 1048576, pcmLimit = 192 * 1048576, pcmRateHz = 44100;
+    // Serial jobs reserve stereo bytes, then charge the actual decoded size until unload.
+    var localTail = Promise.resolve(), pcmUsed = 0;
+    var compressedLimit = 40 * 1048576, pcmLimit = 192 * 1048576;
     function localBytes(response, job) {
         if (!response.ok || response.status === 206) { throw Error('Full stream unavailable'); }
         if (Number(response.headers.get('content-length')) > compressedLimit) { throw Error('File exceeds 40 MiB'); }
@@ -235,7 +236,16 @@
             if (Math.abs(native.playbackRate - value) >= 1e-7) { native.playbackRate = value; rateWrites++; }
         };
         function releaseJob(old) {
-            if (pcmOwner === old) { pcmOwner = null; }
+            pcmUsed -= old.bytes || 0;
+            old.bytes = 0;
+        }
+        function reserve(local, bytes) {
+            var next = pcmUsed - (local.bytes || 0) + bytes;
+            if (!(bytes > 0) || next > pcmLimit) {
+                throw Error('PCM total exceeds 192 MiB. Try Eco or Stream.');
+            }
+            pcmUsed = next;
+            local.bytes = bytes;
         }
         function clear() {
             var old = job; job = null;
@@ -250,6 +260,8 @@
         }
         api.loadTrack = function (href, selected, seconds, progress) {
             clear(); url = href;
+            var pcmRateHz = selected === 'pcm-hq' ? 44100 : 24000;
+            if (selected === 'pcm-hq') { selected = 'pcm'; }
             mode = selected = selected === 'pcm' || selected === 'local' ? selected : 'stream';
             rateWrites = lockWrites = 0;
             if (mode === 'stream') {
@@ -262,7 +274,7 @@
                 local.controller.abort();
                 loading = false;
                 var known = ['Full stream unavailable','File exceeds 40 MiB','Streaming fetch unavailable',
-                    'PCM requires known duration within 192 MiB','Only one PCM deck at a time','Incomplete stream',
+                    'PCM requires known duration','PCM total exceeds 192 MiB. Try Eco or Stream.','Incomplete stream',
                     'PCM exceeds stereo / 192 MiB limit','Preload timed out'];
                 problem = known.indexOf(err && err.message) >= 0 ? err.message : 'Preload / decode failed';
                 if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
@@ -272,9 +284,8 @@
             function run() {
                 if (!valid()) { return; }
                 if (selected === 'pcm') {
-                    if (!(seconds > 0) || seconds * pcmRateHz * 8 > pcmLimit) { throw Error('PCM requires known duration within 192 MiB'); }
-                    if (pcmOwner && pcmOwner !== local) { throw Error('Only one PCM deck at a time'); }
-                    pcmOwner = local;
+                    if (!(seconds > 0) || !isFinite(seconds)) { throw Error('PCM requires known duration'); }
+                    reserve(local, Math.ceil(seconds * pcmRateHz) * 8);
                 }
                 var timedOut = false, timeout = setTimeout(function () { timedOut = true; local.controller.abort(); }, 120000);
                 progress('Preloading full track…');
@@ -284,8 +295,8 @@
                         clearTimeout(timeout);
                         if (!valid()) { return; }
                         if (timedOut) { throw Error('Preload timed out'); }
-                        objectUrl = URL.createObjectURL(blob);
                         if (selected === 'local') {
+                            objectUrl = URL.createObjectURL(blob);
                             loading = false; native.preload = 'auto'; native.src = objectUrl; native.load(); return;
                         }
                         progress('Decoding PCM…');
@@ -299,6 +310,7 @@
                                 throw Error('PCM exceeds stereo / 192 MiB limit');
                             }
                             if (Math.abs(seconds - decoded.duration) > Math.max(2, seconds * 0.02)) { throw Error('Incomplete stream'); }
+                            reserve(local, decoded.length * decoded.numberOfChannels * 4);
                             buffer = decoded; loading = false; emit('loadedmetadata'); emit('durationchange');
                         });
                     }, function (err) {
@@ -315,7 +327,10 @@
         api.destroy = function () { clear(); media.disconnect(); };
         function property(name, get, set) { Object.defineProperty(api, name, {get: get, set: set}); }
         property('src', function () { return url; });
-        property('analysisSrc', function () { return objectUrl || url; });
+        property('analysisSrc', function () { return buffer || objectUrl || url; });
+        property('pcmInfo', function () {
+            return buffer ? (buffer.sampleRate / 1000) + ' kHz · ' + Math.ceil(job.bytes / 1048576) + ' MiB' : '';
+        });
         property('mode', function () { return mode; });
         property('loading', function () { return loading; });
         property('problem', function () { return problem; });
@@ -520,7 +535,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.5</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.6</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
@@ -638,7 +653,7 @@
             function engineStatus() {
                 lock.disabled = !audio.lockSupported;
                 lock.checked = audio.lockSupported && nativeLock;
-                get('dj-engine-now').textContent = audio.mode === 'pcm' ? 'PCM · pitch changes' :
+                get('dj-engine-now').textContent = audio.mode === 'pcm' ? 'PCM ' + audio.pcmInfo + ' · no Key lock' :
                     audio.mode === 'local' ? 'Preloaded' : 'Stream';
             }
             engineStatus();
@@ -873,7 +888,7 @@
                 var song = tracks[list.selectedIndex];
                 if (!song || !song.url) { status.textContent = 'No stream URL.'; return; }
                 if (!audio.paused) { status.textContent = 'Pause before loading.'; return; }
-                if (engineSelect.value === 'pcm' && decks.some(function (d) { return d.running() || d.scanning(); })) {
+                if (engineSelect.value.indexOf('pcm') === 0 && decks.some(function (d) { return d.running() || d.scanning(); })) {
                     status.textContent = 'Pause both decks and finish scans before PCM Load.'; return;
                 }
                 var url;
@@ -912,7 +927,7 @@
             };
             function ready() {
                 if (marks && !audio.loading && !audio.error) {
-                    disable(false);
+                    engineStatus(); disable(false);
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
                     rate(); render(); flags(); analyse(false);
                 }

@@ -19,10 +19,12 @@ class Audio {
     play() { this.paused = false; return Promise.resolve(); }
     removeAttribute() { this.src = ''; }
 }
+let duration = 20;
 class OfflineAudioContext {
+    constructor(channels, length, rate) { this.rate = rate; }
     async decodeAudioData() {
         if (decodeGate) { await decodeGate; }
-        return {duration:20, numberOfChannels:2, length:882000};
+        return {duration, sampleRate:this.rate, numberOfChannels:2, length:Math.ceil(duration*this.rate)};
     }
 }
 const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnect(){}}),
@@ -70,9 +72,31 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     ctx.currentTime=4; b.pause(); assert.equal(b.currentTime,11); assert(b.paused);
     await b.play(); assert.equal(nodes.at(-1).starts[0][1],11);
     b.pause();
-    await assert.rejects(load(a,'track-a','pcm'),/Only one PCM/); await tick();
-    b.destroy(); await tick();
-    await assert.rejects(load(a,'track-a','pcm',1000),/known duration/); await tick();
+    assert.equal(urls.size,1); // only Native owns a Blob URL
+    duration=330; await load(a,'track-a','pcm',330);
+    duration=486; await load(b,'track-b','pcm',486);
+    assert.equal(env.pcmUsed,816*24000*8);
+    assert.equal(urls.size,0);
+    await a.play(); await b.play();
+    const pair=nodes.slice(-2);
+    for(let i=0;i<40;i++) {
+        ctx.currentTime+=0.1;
+        a.setRate(i%2?1.02:0.98,false); b.setRate(i%2?0.98:1.02,false);
+    }
+    assert(pair.every(n=>n.starts.length===1 && !n.stops));
+    assert(a.currentTime>3.9 && b.currentTime>3.9);
+    a.pause(); b.pause();
+    await assert.rejects(load(a,'track-a','pcm-hq',330),/PCM total/); await tick();
+    assert.equal(env.pcmUsed,486*24000*8);
+    // A slightly longer decode than promised crosses the shared budget.
+    duration=563; await assert.rejects(load(a,'track-a','pcm',562),/PCM total/); await tick();
+    assert.equal(env.pcmUsed,486*24000*8);
+    assert.equal(b.readyState,4);
+    b.destroy(); await tick(); assert.equal(env.pcmUsed,0);
+    duration=20;
+    await load(a,'track-a','pcm-hq'); assert.equal(a.analysisSrc.sampleRate,44100);
+    await assert.rejects(load(a,'track-a','pcm',0),/known duration/); await tick();
+    await assert.rejects(load(a,'track-a','pcm',1100),/PCM total/); await tick();
     await assert.rejects(load(a,'partial','local'),/Full stream unavailable/); await tick();
     await assert.rejects(load(a,'big','local'),/40 MiB/); await tick();
     await assert.rejects(load(a,'bad','local'),/^Error: Preload \/ decode failed$/); await tick();
@@ -86,6 +110,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     c.loadTrack('track-c','pcm',20,()=>{}); await tick(); await tick();
     c.destroy(); unlock(); decodeGate=null; await tick();
     await load(d,'track-d','pcm'); d.destroy(); await tick(); assert.equal(urls.size,0);
+    assert.equal(env.pcmUsed,0);
     const probe=env.playbackProbe();
     probe.sample(0,10,true); probe.sample(200,10,true); probe.sample(400,10,true); probe.sample(600,10,true);
     assert.equal(probe.summary(),'stall 1/600ms');
@@ -93,5 +118,5 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     probe.sample(3000,10.4,true); assert.equal(probe.summary(),'stall 1/600ms');
     probe.sample(3500,10.4,false); probe.sample(4000,10.4,true); probe.sample(4400,10.4,true);
     assert.equal(probe.summary(),'stall 2/600ms'); probe.reset(); assert.equal(probe.summary(),'stall 0/0ms');
-    console.log('Guarded native rate/lock, PCM continuous rate, seek/pause/end, preload limits, reservation, cancellation, URL cleanup and stall probe passed');
+    console.log('Guarded native rate/lock, dual PCM 24/44.1 kHz, shared budget, continuous rate, seek/pause/end, preload limits, reservation, cancellation, URL cleanup and stall probe passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -55,5 +55,17 @@ function scan(url, duration = 20) {
     await assert.rejects(scan('error'), /^Error: Cannot analyse audio$/);
     await assert.rejects(scan('short',60), /Incomplete/);
     assert.equal((await scan('after')).bpm,120);
-    console.log('Serial queue, cancellation, worker, limits and recovery passed');
+    for (const sampleRate of [24000,44100]) {
+        const pcm = new Float32Array(sampleRate*20);
+        for(let i=0;i<pcm.length;i+=sampleRate/2) pcm.fill(1,i,i+80);
+        const input = {sampleRate,length:pcm.length,numberOfChannels:2,
+            copyFromChannel(out,ch,start){out.set(pcm.subarray(start,start+out.length));}};
+        const count=events.length;
+        const result=await scan(input);
+        assert.equal(result.bpm,120);
+        assert(Math.abs(result.seconds-20)<0.001);
+        assert.deepEqual(events.slice(count),['worker','end']);
+        assert.equal(pcm[0],1);
+    }
+    console.log('Playback PCM reuse, serial queue, cancellation, worker, limits and recovery passed');
 }()).catch(e=>{console.error(e); process.exitCode=1;});

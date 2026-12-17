@@ -200,6 +200,36 @@ def smoke(page, tracks, actual):
     b.locator('.play').click(); b.locator('.set').click(); b.locator('.hold').hover();page.mouse.down()
     page.wait_for_function('nodes.length===3 && nodes[2].starts===1');page.mouse.up()
     assert page.evaluate('nodes[2].stops===1')
+    a.locator('.play').click()
+    page.wait_for_function('audios[0].paused')
+    load(a,'pcm')
+    assert a.locator('.lock').is_disabled()
+    if actual:
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+    a.locator('.play').click(); b.locator('.play').click()
+    page.wait_for_function('nodes.length===5 && gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    page.locator('.mx-mode').click()
+    page.wait_for_function("['a','b'].every(s=>document.querySelector('.mx-stat-'+s).textContent.includes('pcm'))")
+    def clocks():
+        return [secs(page.locator(f'.mx-{side} .mx-clock').inner_text()) for side in 'AB']
+    start=clocks()
+    for side in 'AB':
+        hold(side,'plus',500); hold(side,'minus',500)
+    assert all(end-begin>1.5 for begin,end in zip(start,clocks()))
+    assert page.evaluate('nodes.length===5 && nodes.slice(-2).every(r=>r.starts===1 && !r.stops && r.node.buffer.sampleRate===24000)')
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    size=page.evaluate('nodes.slice(-2).reduce((n,r)=>n+r.node.buffer.length*r.node.buffer.numberOfChannels*4,0)')
+    assert size<=192*1048576
+    print(f'Dual PCM: {size/1048576:.2f} MiB, both clocks and Bend passed',flush=True)
+    page.locator('.mx-mode').click()
+    for deck in (a,b):
+        deck.locator('.play').click()
+    b.locator('.dj-scan').click()
+    page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[1];
+        return d.querySelector('.dj-scan').textContent==='Rescan' &&
+               /^(Detected|No steady beat)/.test(d.querySelector('.dj-info').textContent)}''',timeout=120000)
+    print('PCM rescan:',b.locator('.dj-info').inner_text(),flush=True)
     page.locator('.mx-exit').click(); page.wait_for_function('!player.djActive && contexts[0].state==="closed"')
     assert page.evaluate('audios.every(a=>a.paused)')
     print('PCM seek, CUE, cleanup and Mix bounds passed',flush=True)
