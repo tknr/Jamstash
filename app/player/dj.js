@@ -1,4 +1,4 @@
-/* DJ 0.2.1 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.2 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -14,11 +14,13 @@
         function start(id) {
             if (owner !== null) { return; }
             owner = id;
+            button.classList.add('mx-held');
             down();
         }
         function release() {
             if (owner === null) { return; }
             owner = null;
+            button.classList.remove('mx-held');
             up();
         }
         button.onpointerdown = function (e) {
@@ -108,14 +110,89 @@
             '</fieldset><label>Level <input type="range" class="level" value="85"></label></section>';
     }
 
+    function performanceDeck(side) {
+        return '<article class="mx-' + side + '" aria-label="Deck ' + side + '">' +
+            '<div class="mx-top"><div class="mx-load"></div>' +
+            '<div class="mx-track"><span class="mx-left"></span></div>' +
+            '<div class="mx-overview"></div><div class="mx-alert"></div></div>' +
+            '<div class="mx-side"><div class="mx-dial"><span class="mx-clock"></span></div>' +
+            '<div class="mx-fader"></div></div>' +
+            '<div class="mx-sync"></div><div class="mx-bend"></div>' +
+            '<div class="mx-cue"></div><div class="mx-play"></div>' +
+            '<div class="mx-scope"><canvas width="1200" height="164"></canvas>' +
+            '<span class="mx-badge">' + side + '</span><span class="mx-note"></span></div>' +
+            '</article>';
+    }
+
+    // One set of physical controls. Placeholders retain the original order,
+    // values, event handlers and pointer bindings in the detailed view.
+    function slot(node, destination) {
+        var home = node.parentNode, marker = document.createElement('span');
+        marker.hidden = true;
+        home.insertBefore(marker, node);
+        return function (active) {
+            if (active) { destination.appendChild(node); }
+            else { home.insertBefore(node, marker); }
+        };
+    }
+
+    // Both lanes cover the same wall-clock interval. Adjust sample spacing
+    // with the current playback speed, without claiming beat-grid alignment.
+    function scopePainter(host, index, audio) {
+        var canvas = host.querySelector('canvas'), pen = canvas.getContext('2d');
+        var note = host.querySelector('.mx-note'), w = canvas.width, h = canvas.height;
+        var paint = pen.createLinearGradient(0, 0, 0, h);
+        paint.addColorStop(0, index ? '#ff914d' : '#16b4ca');
+        paint.addColorStop(0.5, index ? '#ffe5b7' : '#aafaff');
+        paint.addColorStop(1, index ? '#ff914d' : '#16b4ca');
+        var last = -1;
+        return function (marks, span, forced) {
+            var now = audio.currentTime || 0;
+            if (!forced && Math.abs(now - last) < 0.023) { return; }
+            last = now;
+            var data = marks && marks.analysis;
+            var message = !data ? (marks ? 'Analysis · Controls' : 'Load a track') :
+                data.detail ? '' : 'Rescan for detail';
+            if (note.textContent !== message) { note.textContent = message; }
+            pen.clearRect(0, 0, w, h);
+            if (!data) { return; }
+            var samples = data.detail || data.peaks;
+            var step = span * audio.playbackRate / w;
+            var start = now - step * w / 2;
+            var hz = samples.length / data.seconds;
+            pen.fillStyle = paint;
+            for (var x = 0; x < w; x += 2) {
+                var t = start + x * step;
+                if (t < 0 || t >= data.seconds) { continue; }
+                var peak = 0, end = Math.ceil((t + 2 * step) * hz);
+                for (var i = Math.floor(t * hz); i < end; i++) {
+                    peak = Math.max(peak, samples[i] || 0);
+                }
+                var height = Math.max(1, peak * (h - 8) / 255);
+                pen.fillRect(x, (h - height) / 2, 2, height);
+            }
+            pen.fillStyle = '#ffe179';
+            [marks.cue].concat(marks.hot).forEach(function (time) {
+                if (time != null) { pen.fillRect((time - start) / step, 0, 2, h); }
+            });
+        };
+    }
+
+
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.1</b><button>Exit DJ</button></header>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.2</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+            '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
+            '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
+            '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
             '<aside role="status"></aside><main>' + deckHTML('A') + deckHTML('B') +
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
         var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
+        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode');
+        var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
+        var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
         function mix() {
             var theta = cross.value * Math.PI / 200;
@@ -126,12 +203,40 @@
             });
         }
         function deck(el, index) {
-            function get(name) { return el.querySelector('.' + name); }
+            var refs = Object.create(null);
+            function get(name) { return refs[name] || (refs[name] = el.querySelector('.' + name)); }
             var audio = new Audio(), gain = ctx.createGain(), list = get('tracks');
             var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
             var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
             var field = el.querySelector('fieldset');
+            var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
+            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio);
+            var remaining = host.querySelector('.mx-left'), elapsed = host.querySelector('.mx-clock');
+            var transfers = [];
+            function moveTo(destination, names) {
+                var target = host.querySelector('.mx-' + destination);
+                names.split(' ').forEach(function (name) {
+                    transfers.push(slot(get(name), target));
+                });
+            }
+            moveTo('load', 'tracks load');
+            moveTo('track', 'titleLine');
+            moveTo('alert', 'dj-deck-status');
+            moveTo('overview', 'dj-wave');
+            moveTo('dial', 'percent tempo');
+            moveTo('fader', 'pitch');
+            moveTo('sync', 'sync');
+            moveTo('bend', 'minus plus');
+            moveTo('cue', 'set hold');
+            moveTo('play', 'play');
+            function disable(disabled) {
+                field.disabled = disabled;
+                ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
+                    get(name).disabled = disabled;
+                });
+            }
+            disable(true);
             var tracks = player.queue.slice();
             audio.crossOrigin = 'anonymous';
             audio.preload = 'metadata';
@@ -157,6 +262,7 @@
             }
             function position() {
                 var fraction = audio.currentTime / duration() || 0;
+                if (active) { painter(marks, span, false); }
                 needle.style.left = Math.min(100, fraction * 100) + '%';
             }
             function move() {
@@ -276,17 +382,23 @@
                 audio.playbackRate = 1 + (value + bend) / 100;
                 if (!lock.disabled) { audio[lockProp] = lock.checked; }
                 get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
-                get('tempo').textContent = tempo() > 0 ? 'Now ' + tempo().toFixed(2) + ' BPM' : 'Now — BPM';
+                get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
             }
             function render() {
                 position();
+                var seconds = duration();
+                elapsed.textContent = clock(audio.currentTime);
+                remaining.textContent = seconds ? '−' + clock(Math.max(0, seconds - audio.currentTime)) : '−:−−';
                 get('time').textContent = clock(audio.currentTime) + ' / ' + clock(audio.duration);
                 seek.disabled = !isFinite(audio.duration) || audio.duration <= 0;
                 if (!seek.disabled) { seek.max = audio.duration; seek.value = audio.currentTime; }
-                play.textContent = preview || audio.paused ? 'Play' : 'Pause';
+                var label = preview || audio.paused ? 'Play' : 'Pause';
+                play.setAttribute('aria-label', label + (index ? ' B' : ' A'));
+                play.textContent = active ? (label === 'Play' ? '▶' : 'Ⅱ') : label;
             }
             function drawMarks() {
                 flags();
+                if (active) { painter(marks, span, true); }
                 get('mark').textContent = clock(marks.cue);
                 get('clearPad').classList.toggle('lit', clearing);
                 Array.prototype.forEach.call(pads, function (pad, i) {
@@ -337,8 +449,9 @@
                 use.hidden = true;
                 info.textContent = 'Loading…';
                 plot(null);
+                if (active) { painter(null, span, true); }
                 stop();
-                field.disabled = true;
+                disable(true);
                 key = JSON.stringify([url.origin, url.pathname, settings.Username, song.id]);
                 get('titleLine').textContent = list.options[list.selectedIndex].text;
                 status.textContent = 'Loading…';
@@ -355,7 +468,7 @@
             };
             function ready() {
                 if (marks && !audio.error) {
-                    field.disabled = false;
+                    disable(false);
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
                     rate(); render(); flags(); analyse(false);
                 }
@@ -363,7 +476,7 @@
             audio.onloadedmetadata = ready;
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
-                field.disabled = true;
+                disable(true);
                 status.textContent = 'Stream error. Check format, login and CORS.';
             };
             audio.ontimeupdate = audio.onpause = render;
@@ -422,13 +535,31 @@
             get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; rate(); };
             pitch.oninput = lock.onchange = rate;
             get('reset').onclick = function () { pitch.value = 0; rate(); };
+            var bends = [false, false];
+            function bendTo(i, down) {
+                bends[i] = down;
+                bend = (Number(bends[1]) - Number(bends[0])) * 2;
+                rate();
+            }
             ['minus', 'plus'].forEach(function (name, i) {
-                releases.push(hold(get(name), function () { bend = i ? 2 : -2; rate(); },
-                    function () { bend = 0; rate(); }));
+                releases.push(hold(get(name), function () { bendTo(i, true); },
+                    function () { bendTo(i, false); }));
             });
             get('level').oninput = mix;
+            function layout() {
+                transfers.forEach(function (transfer) { transfer(active); });
+                rate();
+                get('minus').textContent = active ? '−' : 'Bend −';
+                get('plus').textContent = active ? '+' : 'Bend +';
+                get('minus').setAttribute('aria-label', 'Pitch bend down');
+                get('plus').setAttribute('aria-label', 'Pitch bend up');
+                get('set').textContent = active ? 'SET' : 'Set CUE';
+                render();
+                if (active) { painter(marks, span, true); }
+            }
             render(); rate();
-            return {gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
+            return {layout: layout, redraw: function () { painter(marks, span, true); },
+                gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
                 update: function (id, data) {
                     if (key !== id || !marks) { return; }
                     marks = data;
@@ -445,6 +576,24 @@
         cross.oninput = volume.oninput = mix;
         mix();
         function releaseAll() { releases.forEach(function (release) { release(); }); }
+        function showMix(enabled) {
+            releaseAll();
+            active = enabled;
+            dialog.classList.toggle('mx-open', active);
+            stage.hidden = !active;
+            zoom.hidden = !active;
+            mode.textContent = active ? 'Controls' : 'Mix';
+            crossSlot(active);
+            decks.forEach(function (d) { d.layout(); });
+            dialog.scrollTop = 0;
+        }
+        mode.onclick = function () { showMix(!active); };
+        zoom.onclick = function () {
+            span = span === 8 ? 4 : span === 4 ? 16 : 8;
+            zoom.textContent = span + ' s';
+            decks.forEach(function (d) { d.redraw(); });
+        };
+        showMix(true);
         window.addEventListener('blur', releaseAll);
         return function () {
             closed = true;
@@ -476,7 +625,7 @@
                     if (player.onPlaybackCommand) { player.onPlaybackCommand('pause'); }
                     player.djActive = true;
                     destroy = mixer(dialog, player, globals.settings, ctx);
-                    dialog.querySelector('header').querySelector('button').onclick = function () { dialog.close(); };
+                    dialog.querySelector('.mx-exit').onclick = function () { dialog.close(); };
                     dialog.showModal();
                 } catch (_) { close(); window.alert('Could not start DJ audio.'); }
             }

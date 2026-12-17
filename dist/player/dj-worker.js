@@ -33,7 +33,16 @@ function analyse(channels, sampleRate) {
             peaks[i] = Math.round(0.32 * peaks[i] + 0.68 * 255 * Math.sqrt(levels[i] / loudest));
         }
     }
-    var result = {peaks: peaks, bpm: null, scanVersion: 2, seconds: n / sampleRate};
+    // 100 RMS samples per second for the scrolling lanes (max 72 KB per track).
+    var detail = new Uint8Array(Math.ceil(frames / 2)), maximum = 0;
+    for (i = 0; i < frames; i++) { maximum = Math.max(maximum, energy[i]); }
+    if (maximum) {
+        for (i = 0; i < frames; i += 2) {
+            var level = Math.max(energy[i], energy[i + 1] || 0) / maximum;
+            detail[i / 2] = Math.round(255 * level * level);
+        }
+    }
+    var result = {detail: detail, peaks: peaks, bpm: null, scanVersion: 2, seconds: n / sampleRate};
     if (frames < 8 * fps) { return result; }
 
     // Positive rises above a trailing local noise floor. Smooth over 15 ms.
@@ -115,6 +124,6 @@ if (typeof module !== 'undefined') {
 } else {
     self.onmessage = function (event) {
         var result = analyse(event.data.channels, event.data.rate);
-        self.postMessage(result, [result.peaks.buffer]);
+        self.postMessage(result, [result.peaks.buffer, result.detail.buffer]);
     };
 }

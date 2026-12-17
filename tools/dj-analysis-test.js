@@ -25,6 +25,8 @@ for (const bpm of [80, 90, 100, 112, 120, 123.45, 126, 128, 132, 140, 150, 165, 
     console.log(bpm, result.bpm);
     assert.ok(Math.abs(result.bpm - bpm) < 0.15);
     assert.equal(result.peaks.length,1600);
+    assert.equal(result.detail.length,3200);
+    assert.ok(Math.max(...result.detail)>200);
     assert.equal(result.peaks[0],0);
     assert.ok(Math.max(...result.peaks) > 120);
 }

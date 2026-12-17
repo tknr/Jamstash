@@ -59,10 +59,28 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.goto('http://127.0.0.1:%d/' % server.server_port)
     page.click('[dj-mode]')
     assert page.evaluate("command==='pause' && player.djActive")
-    for w,h in [(1366,768),(375,667),(667,375),(320,568)]:
+    def check_mix_bounds():
+        # Playwright click() would scroll hidden buttons into view, masking a regression.
+        bounds = page.locator('#jam-dj.mx-open').evaluate("""d => {
+            const box=d.getBoundingClientRect();
+            const nodes=d.querySelectorAll('.mx-play .play, .mx-bend button, .mx-cue button, .mx-cross .cross, .mx-scope, .mx-fader .pitch');
+            const fits=Array.from(nodes).every(el=>{
+                const r=el.getBoundingClientRect();
+                return r.width>0 && r.height>0 && r.top>=Math.max(0,box.top)-1 &&
+                    r.left>=Math.max(0,box.left)-1 && r.right<=Math.min(innerWidth,box.right)+1 &&
+                    r.bottom<=Math.min(innerHeight,box.bottom)+1;
+            });
+            return [nodes.length, fits, d.scrollTop, d.scrollHeight-d.clientHeight, d.scrollWidth-d.clientWidth];
+        }""")
+        assert bounds[:3] == [15, True, 0] and max(bounds[3:]) <= 1, (page.viewport_size,bounds)
+
+    for w,h in [(1598,881),(1998,1101),(1366,768),(1024,600),(375,667),(667,375),(667,320),(320,568)]:
         page.set_viewport_size(dict(width=w,height=h))
-        assert page.evaluate("var d=document.querySelector('dialog'); d.scrollWidth<=d.clientWidth"), w
+        check_mix_bounds()
+        orientation = page.locator('.mx-A .pitch').evaluate('el=>getComputedStyle(el).writingMode')
+        assert orientation == ('horizontal-tb' if w < h else 'vertical-lr'), (w,h)
     page.set_viewport_size(dict(width=1366,height=768))
+    page.click('.mx-mode')
     a,b = [page.locator('section').nth(i) for i in (0,1)]
     for deck in (a,b):
         deck.locator('.load').click()
@@ -81,6 +99,14 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert b.locator('.bpm').input_value() == '120'
     b.locator('.sync').click()
     assert page.evaluate("audios[1].playbackRate===1.05")
+    page.click('.mx-mode')
+    check_mix_bounds()
+    page.locator('.mx-B .plus').hover()
+    page.mouse.down()
+    assert page.evaluate("Math.abs(audios[1].playbackRate-1.07)<1e-6")
+    page.mouse.up()
+    assert page.evaluate("audios[1].playbackRate===1.05")
+    page.click('.mx-mode')
     page.wait_for_function("gains.every(g=>g.peak()>0.08)")
     for side in [0,1]:
         page.evaluate("v=>{let x=document.querySelector('.cross');x.value=v;x.oninput()}", side*100)
@@ -97,12 +123,13 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.mouse.up()
     page.wait_for_function("audios[0].paused")
     assert a.locator('.mark').inner_text()==mark
-    page.click('header button')
+    page.click('.mx-exit')
     page.wait_for_function("!player.djActive && audios.every(a=>a.paused)")
     downloads = []
     page.on('request', lambda r: downloads.append(r.url) if r.resource_type == 'fetch' else None)
     page.reload()
     page.click('[dj-mode]')
+    page.click('.mx-mode')
     a.locator('.load').click()
     page.wait_for_function("audios[0].readyState>0")
     a.locator('.pad.lit').click()
