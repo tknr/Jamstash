@@ -39,6 +39,12 @@ window.Audio=function(){
 };
 AudioContext.prototype.createGain=function(){
     var g=realGain.call(this),meter=this.createAnalyser();g.connect(meter);gains.push(g);contexts.push(this);
+    g.hz=function(){
+        const samples=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(samples);
+        const edges=[];
+        for(let i=1;i<samples.length;i++)if(samples[i-1]<=0&&samples[i]>0)edges.push(i);
+        return (edges.length-1)*meter.context.sampleRate/(edges[edges.length-1]-edges[0]);
+    };
     g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max(...a.map(Math.abs));};return g;
 };
 AudioContext.prototype.createBufferSource=function(){
@@ -169,11 +175,18 @@ def smoke(page, tracks, actual):
         if not page.evaluate(f'audios[{i}].paused'):
             deck.locator('.play').click()
     load(b,'pcm')
-    assert b.locator('.lock').is_disabled() and not b.locator('.lock').is_checked()
+    page.wait_for_function("!document.querySelectorAll('.lock')[1].disabled")
+    assert not b.locator('.lock').is_checked()
+    b.locator('.lock').check()
     if actual:
         b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
     b.locator('.sync').click(); a.locator('.play').click(); b.locator('.play').click()
     page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
+    if not actual:
+        page.wait_for_timeout(350)
+        rate,hz=page.evaluate('[nodes[0].node.playbackRate.value,gains[2].hz()]')
+        assert abs(rate-1)>0.04 and abs(hz-330)<4,(rate,hz)
+        print(f'PCM Key lock: rate {rate:.4f}, output {hz:.2f} Hz (reference 330 Hz)',flush=True)
     page.locator('.mx-mode').click()
     page.wait_for_function("document.querySelector('.mx-stat-b').textContent.includes('pcm')")
     before=page.locator('.mx-B .mx-clock').inner_text()
@@ -203,7 +216,7 @@ def smoke(page, tracks, actual):
     a.locator('.play').click()
     page.wait_for_function('audios[0].paused')
     load(a,'pcm')
-    assert a.locator('.lock').is_disabled()
+    a.locator('.lock').check()
     if actual:
         a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
         b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
@@ -243,13 +256,31 @@ def smoke(page, tracks, actual):
     assert size<=192*1048576
     print(f'Dual PCM: {size/1048576:.2f} MiB, both clocks and Bend passed',flush=True)
     page.locator('.mx-mode').click()
-    for deck in (a,b):
-        deck.locator('.play').click()
-    b.locator('.dj-scan').click()
-    page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[1];
+    # Swap in both directions. Retain node counters, not references to old audio buffers.
+    for playing,idle,dest,side in [(a,b,'0',1),(b,a,'1',2)]:
+        if not idle.locator('.load').is_enabled():
+            idle.locator('.play').click()
+        assert playing.locator('.load').is_disabled()
+        assert playing.locator('.lock').is_checked()
+        before=page.evaluate('nodes.map(n=>[n.starts,n.stops])')
+        page.evaluate('nodes.forEach(r=>{if(r.stops) r.node=null})')
+        idle.locator('.tracks').select_option(dest)
+        load(idle,'pcm')
+        assert idle.locator('.lock').is_checked()
+        assert str(int(dest)+1)+' ·' in idle.locator('.titleLine').inner_text()
+        assert before==page.evaluate('nodes.map(n=>[n.starts,n.stops])')
+        assert playing.locator('.load').is_disabled()
+        page.wait_for_function(f'gains[{side}].peak()>0.001')
+        if side==1:
+            idle.locator('.play').click()
+            page.wait_for_function('gains[2].peak()>0.001')
+    b.locator('.play').click()
+    print('PCM Key lock and live replacement A → B / B → A passed',flush=True)
+    a.locator('.dj-scan').click()
+    page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[0];
         return d.querySelector('.dj-scan').textContent==='Rescan' &&
                /^(Detected|No steady beat)/.test(d.querySelector('.dj-info').textContent)}''',timeout=120000)
-    print('PCM rescan:',b.locator('.dj-info').inner_text(),flush=True)
+    print('PCM rescan:',a.locator('.dj-info').inner_text(),flush=True)
     page.locator('.mx-exit').click(); page.wait_for_function('!player.djActive && contexts[0].state==="closed"')
     assert page.evaluate('audios.every(a=>a.paused)')
     print('PCM seek, CUE, cleanup and Mix bounds passed',flush=True)
@@ -266,6 +297,7 @@ def main():
         for name in ('dj.js','dj.css','dj-analysis.js'):
             shutil.copy(ROOT/'app/player'/name,tmp/name)
         (tmp/'player').mkdir();shutil.copy(ROOT/'app/player/dj-worker.js',tmp/'player/dj-worker.js')
+        shutil.copy(ROOT/'app/player/dj-keylock.js',tmp/'player/dj-keylock.js')
         (tmp/'index.html').write_text(HTML.replace('__TRACKS__',json.dumps(tracks)),encoding='utf-8')
         server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=folder))
         threading.Thread(target=server.serve_forever,daemon=True).start()

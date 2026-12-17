@@ -1,4 +1,4 @@
-/* DJ 0.2.6 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.8 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -163,7 +163,14 @@
         return next();
     }
 
-    function deckAudio(ctx, gain) {
+    function deckAudio(ctx, gain, support) {
+        var processor, useLock = false;
+        function disconnectLock() {
+            if (!processor) { return; }
+            processor.onprocessorerror = null;
+            processor.port.postMessage(null);
+            processor.disconnect(); processor = null;
+        }
         var native = new Audio(), media = ctx.createMediaElementSource(native);
         native.crossOrigin = 'anonymous'; native.preload = 'metadata';
         media.connect(gain);
@@ -189,19 +196,33 @@
             if (!source) { return; }
             var node = source; source = null; node.onended = null;
             try { node.stop(); } catch (_) { /* already ended */ }
-            node.disconnect();
+            node.disconnect(); disconnectLock();
         }
         function launch() {
             if (!buffer || offset >= buffer.duration) { return; }
             var node = ctx.createBufferSource();
-            node.buffer = buffer; node.connect(gain);
+            node.buffer = buffer;
+            if (useLock && api.lockSupported) {
+                try {
+                    processor = new AudioWorkletNode(ctx, 'jamstash-keylock', {
+                        outputChannelCount: [2], parameterData: {speed: speed}
+                    });
+                    processor.onprocessorerror = function () {
+                        if (source !== node) { return; }
+                        node.disconnect(); disconnectLock(); node.connect(gain);
+                        useLock = false; emit('lockerror');
+                    };
+                    processor.connect(gain);
+                } catch (_) { disconnectLock(); useLock = false; emit('lockerror'); }
+            }
+            node.connect(processor || gain);
             anchor = ctx.currentTime;
             node.playbackRate.setValueAtTime(speed, anchor);
             node.onended = function () {
                 if (source !== node) { return; }
                 offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
             };
-            try { node.start(anchor, offset); } catch (err) { node.disconnect(); throw err; }
+            try { node.start(anchor, offset); } catch (err) { node.disconnect(); disconnectLock(); throw err; }
             source = node;
             timer = setInterval(function () { emit('timeupdate'); }, 200);
         }
@@ -222,11 +243,13 @@
         api.setRate = function (value, lock) {
             if (!isFinite(value) || value <= 0) { return; }
             if (mode === 'pcm') {
+                if (!source) { useLock = !!lock && api.lockSupported; }
                 if (Math.abs(speed - value) < 1e-7) { return; }
                 // Re-anchor before changing the AudioParam. No stop, start, seek,
                 // HTMLMediaElement rate change or pitch-correction reconfiguration.
                 var now = ctx.currentTime, position = pcmTime(now);
                 if (source) { source.playbackRate.setValueAtTime(value, now); }
+                if (processor) { processor.parameters.get('speed').setValueAtTime(value, now); }
                 offset = position; anchor = now; speed = value; rateWrites++;
                 return;
             }
@@ -253,7 +276,7 @@
                 old.cancelled = true; old.controller.abort();
                 if (old.done) { releaseJob(old); }
             }
-            loading = true; url = ''; detach(); buffer = null;
+            loading = true; url = ''; useLock = false; detach(); buffer = null;
             native.pause(); native.removeAttribute('src'); native.load();
             if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
             offset = anchor = 0; speed = 1; ended = false; problem = null;
@@ -334,7 +357,7 @@
         property('mode', function () { return mode; });
         property('loading', function () { return loading; });
         property('problem', function () { return problem; });
-        property('lockSupported', function () { return mode !== 'pcm' && !!lockProp; });
+        property('lockSupported', function () { return mode === 'pcm' ? !!(support && support.ready) : !!lockProp; });
         property('rateWrites', function () { return rateWrites; });
         property('lockWrites', function () { return lockWrites; });
         property('error', function () { return problem || (mode !== 'pcm' && !loading && native.error); });
@@ -611,9 +634,10 @@
     }
 
     function mixer(dialog, player, settings, ctx) {
+        var support = {ready: false};
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.7</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.8</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -697,7 +721,7 @@
         function deck(el, index) {
             var refs = Object.create(null);
             function get(name) { return refs[name] || (refs[name] = el.querySelector('.' + name)); }
-            var gain = ctx.createGain(), audio = deckAudio(ctx, gain), list = get('tracks');
+            var gain = ctx.createGain(), audio = deckAudio(ctx, gain, support), list = get('tracks');
             var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
             var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
@@ -738,13 +762,20 @@
             get('load').disabled = !list.length;
             if (!list.length) { status.textContent = 'Add songs to Queue first.'; }
 
-            var nativeLock = true, engineSelect = get('dj-engine');
+            var nativeLock = true, pcmLock = false, engineSelect = get('dj-engine');
             function engineStatus() {
-                lock.disabled = !audio.lockSupported;
-                lock.checked = audio.lockSupported && nativeLock;
-                get('dj-engine-now').textContent = audio.mode === 'pcm' ? 'PCM ' + audio.pcmInfo + ' · no Key lock' :
+                var pcm = audio.mode === 'pcm';
+                lock.disabled = !audio.lockSupported || (pcm && running());
+                lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
+                var hint = !audio.lockSupported ? 'Key lock unavailable' :
+                    (running() ? 'Pause to change Key lock' : 'Key lock ' + (pcmLock ? 'ON' : 'OFF'));
+                get('dj-engine-now').textContent = pcm ? 'PCM ' + audio.pcmInfo + ' · ' + hint :
                     audio.mode === 'local' ? 'Preloaded' : 'Stream';
             }
+            audio.onlockerror = function () {
+                pcmLock = false; engineStatus();
+                status.textContent = 'Key lock failed. Playing unlocked.';
+            };
             engineStatus();
             var wave = get('dj-wave'), canvas = get('dj-peaks'), needle = get('dj-needle');
             var info = get('dj-info'), use = get('dj-use'), scan = get('dj-scan');
@@ -913,7 +944,7 @@
                 get('dj-half').disabled = !scaleBpm(0.5);
                 get('dj-double').disabled = !scaleBpm(2);
                 var value = Number(pitch.value);
-                try { audio.setRate(1 + (value + bend) / 100, !lock.disabled && lock.checked); }
+                try { audio.setRate(1 + (value + bend) / 100, lock.checked); }
                 catch (_) { status.textContent = 'Speed change unavailable'; }
                 get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
                 get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
@@ -931,6 +962,8 @@
                 if (!active || !running()) { position(); }
             }
             function render() {
+                engineStatus();
+                get('load').disabled = !list.length || running();
                 updateTime();
                 var label = preview || audio.paused ? 'Play' : 'Pause';
                 play.setAttribute('aria-label', label + (index ? ' B' : ' A'));
@@ -983,9 +1016,8 @@
                 var song = tracks[list.selectedIndex];
                 if (!song || !song.url) { status.textContent = 'No stream URL.'; return; }
                 if (!audio.paused) { status.textContent = 'Pause before loading.'; return; }
-                if (engineSelect.value.indexOf('pcm') === 0 && decks.some(function (d) { return d.running() || d.scanning(); })) {
-                    status.textContent = 'Pause both decks and finish scans before PCM Load.'; return;
-                }
+                // Only replace this paused deck. Its old PCM reservation is
+                // released on clear; the other source stays connected.
                 var url;
                 try { url = new URL(song.url, document.baseURI); }
                 catch (_) { status.textContent = 'Invalid stream URL.'; return; }
@@ -1105,7 +1137,12 @@
             };
             get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; rate(); };
             pitch.oninput = rate;
-            lock.onchange = function () { if (!lock.disabled) { nativeLock = lock.checked; rate(); } };
+            lock.onchange = function () {
+                if (lock.disabled) { return; }
+                if (audio.mode === 'pcm') { pcmLock = lock.checked; }
+                else { nativeLock = lock.checked; }
+                engineStatus(); rate();
+            };
             get('reset').onclick = function () { pitch.value = 0; rate(); };
             var bends = [false, false];
             function bendTo(i, down) {
@@ -1133,7 +1170,7 @@
             return {layout: layout, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
-                scanning: function () { return !!cancelScan; },
+                engineStatus: engineStatus,
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
                 measure: function () { needleWidth = wave.clientWidth || 0; position(); },
                 resumeScan: function () {
@@ -1153,6 +1190,15 @@
                     stop(); audio.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
+        // One module per context. Missing HTTPS, CSP or an old server must
+        // leave the original direct PCM path usable.
+        if (ctx.audioWorklet && window.AudioWorkletNode) {
+            ctx.audioWorklet.addModule('player/dj-keylock.js?v=028').then(function () {
+                if (closed) { return; }
+                support.ready = true;
+                decks.forEach(function (d) { d.engineStatus(); });
+            }, function () { /* the deck label reports unavailability */ });
+        }
         var probeTick = 0, probeTimer = setInterval(function () {
             if (closed || document.hidden) { return; }
             if (pcmActive()) { clockGuard.sample(performance.now()); }

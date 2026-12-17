@@ -85,13 +85,20 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     }
     assert(pair.every(n=>n.starts.length===1 && !n.stops));
     assert(a.currentTime>3.9 && b.currentTime>3.9);
-    a.pause(); b.pause();
+    a.pause(); const at=b.currentTime;
     await assert.rejects(load(a,'track-a','pcm-hq',330),/PCM total/); await tick();
     assert.equal(env.pcmUsed,486*24000*8);
     // A slightly longer decode than promised crosses the shared budget.
     duration=563; await assert.rejects(load(a,'track-a','pcm',562),/PCM total/); await tick();
     assert.equal(env.pcmUsed,486*24000*8);
+    await assert.rejects(load(a,'bad','pcm',20),/Preload/); await tick();
+    duration=20; await load(a,'replacement','pcm'); await tick();
+    ctx.currentTime+=1;
     assert.equal(b.readyState,4);
+    assert(!b.paused && b.currentTime>at+0.9 && pair[1].stops===0);
+    assert.equal(env.pcmUsed,(486+20)*24000*8);
+    await load(a,'empty','stream'); await tick();
+    assert.equal(env.pcmUsed,486*24000*8);
     b.destroy(); await tick(); assert.equal(env.pcmUsed,0);
     duration=20;
     await load(a,'track-a','pcm-hq'); assert.equal(a.analysisSrc.sampleRate,44100);
