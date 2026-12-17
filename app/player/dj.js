@@ -1,4 +1,4 @@
-/* DJ 0.2.3 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.4 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -138,7 +138,7 @@
 
     // Cache in source-time coordinates. Changes to pitch and zoom only
     // change the destination rectangle, never the envelope or audio clock.
-    function scopePainter(host, index, audio) {
+    function scopePainter(host, index, audio, smooth) {
         var canvas = host.querySelector('canvas'), pen = canvas.getContext('2d');
         var note = host.querySelector('.mx-note'), samples, last, rate, zoom;
         var size = 512, tiles = [], height = 164;
@@ -165,7 +165,11 @@
             }
             return item.image;
         }
-        return function (marks, span, forced) {
+        var motion, baseWidth, wide = false;
+        function cancel() {
+            if (motion) { motion.cancel(); motion = null; }
+        }
+        function paint(marks, span, forced) {
             var now = audio.currentTime || 0, data = marks && marks.analysis;
             var source = data && (data.detail || data.peaks);
             if (source !== samples) {
@@ -173,7 +177,18 @@
                 tiles.forEach(function (t) { t.number = -1; });
                 forced = true;
             }
-            if (!forced && now === last && zoom === span && rate === audio.playbackRate) { return; }
+            // Prepaint another half-window. Let the browser move the layer
+            // between audio-clock checks, including short main-thread gaps.
+            var moving = !!(wide && samples && !audio.paused && !audio.ended &&
+                !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting);
+            if (!forced && zoom === span && rate === audio.playbackRate) {
+                if (moving && motion) {
+                    var elapsed = (now - last) / rate;
+                    if (elapsed >= 0 && elapsed < span * 0.35 &&
+                        Math.abs(elapsed - motion.currentTime / 1000) < 0.055) { return; }
+                } else if (!moving && !motion && now === last) { return; }
+            }
+            cancel();
             last = now; zoom = span; rate = audio.playbackRate;
             var message = !data ? (marks ? 'Analysis · Controls' : 'Load a track') :
                 data.detail ? '' : 'Rescan for detail';
@@ -182,9 +197,9 @@
             pen.clearRect(0, 0, w, h);
             if (!samples || !samples.length || !data.seconds) { return; }
             var start = now - span * rate / 2, hz = samples.length / data.seconds;
-            var scale = w / (span * rate), px = scale / hz;
+            var scale = (baseWidth || w) / (span * rate), px = scale / hz;
             var first = Math.max(0, Math.floor(start * hz / size));
-            var end = Math.min(samples.length, (start + span * rate) * hz);
+            var end = Math.min(samples.length, (start + w / scale) * hz);
             // Adjacent tiles share rounded edges, avoiding translucent seams.
             for (var n = first; n * size < end; n++) {
                 var left = Math.round((n * size - start * hz) * px);
@@ -197,7 +212,25 @@
             }
             line(marks.cue);
             marks.hot.forEach(line);
+            if (moving) {
+                motion = canvas.animate([
+                    {transform: 'translate3d(0,0,0)'},
+                    {transform: 'translate3d(-33.333333%,0,0)'}
+                ], {duration: span * 500, easing: 'linear', fill: 'forwards'});
+            }
+        }
+        paint.cancel = cancel;
+        paint.size = function (width, heightPx) {
+            cancel();
+            wide = !!(smooth && smooth.checked && canvas.animate);
+            baseWidth = width;
+            var actual = wide ? Math.round(width * 1.5) : width;
+            canvas.style.width = wide ? '150%' : '100%';
+            if (canvas.width !== actual) { canvas.width = actual; }
+            if (canvas.height !== heightPx) { canvas.height = heightPx; }
+            last = null;
         };
+        return paint;
     }
 
     // One wall-clock scheduler for both decks. Sample even skipped rAF
@@ -258,13 +291,14 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.3</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.4</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
             '<aside role="status"></aside>' +
             '<div class="mx-options"><label>Wave FPS <select class="mx-limit">' +
             '<option value="auto">Auto</option><option>60</option><option>30</option></select></label>' +
+            '<label><input type="checkbox" class="mx-smooth" checked> Smooth scroll</label>' +
             '<label><input type="checkbox" class="mx-stats"> Monitor</label>' +
             '<label><input type="checkbox" class="mx-defer"> Defer new scans during playback</label></div>' +
             '<div class="mx-diagnostics" hidden><span class="mx-summary"></span>' +
@@ -276,6 +310,10 @@
         var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
         var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
+        var smooth = dialog.querySelector('.mx-smooth');
+        smooth.disabled = !stage.querySelector('canvas').animate;
+        smooth.checked = !smooth.disabled;
+        smooth.onchange = resize;
         var stats = dialog.querySelector('.mx-stats'), limit = dialog.querySelector('.mx-limit');
         var defer = dialog.querySelector('.mx-defer'), summary = dialog.querySelector('.mx-summary');
         var diagnostics = dialog.querySelector('.mx-diagnostics'), observer;
@@ -311,6 +349,7 @@
         }
         function visibility() {
             clockLoop.stop();
+            decks.forEach(function (d) { d.cancelMotion(); });
             if (!document.hidden && !closed) { resize(); clockLoop.wake(); }
         }
         function mix() {
@@ -330,7 +369,7 @@
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
             var field = el.querySelector('fieldset');
             var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
-            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio);
+            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth);
             var remaining = host.querySelector('.mx-left'), elapsed = host.querySelector('.mx-clock');
             var transfers = [];
             function moveTo(destination, names) {
@@ -396,14 +435,13 @@
                     (cancelScan ? ' · scan' : deferred ? ' · queued' : '');
             }
             function resizeLane() {
-                var lane = host.querySelector('.mx-scope'), c = lane.querySelector('canvas');
+                var lane = host.querySelector('.mx-scope');
                 var ratio = Math.min(2, window.devicePixelRatio || 1);
                 needleWidth = wave.clientWidth || 0;
                 if (lane.clientWidth && lane.clientHeight) {
                     var w = Math.min(1600, Math.round(lane.clientWidth * ratio));
                     var h = Math.min(360, Math.round(lane.clientHeight * ratio));
-                    if (c.width !== w) { c.width = w; }
-                    if (c.height !== h) { c.height = h; }
+                    painter.size(w, h);
                 }
                 painter(marks, span, true);
                 position();
@@ -603,7 +641,7 @@
                 }
                 var token = ++serial;
                 abortScan();
-                waits = 0; waiting = deferred = false;
+                waits = 0; painter.waiting = waiting = deferred = false;
                 requested = edited = false;
                 sourceSeconds = Number(song.duration) || 0;
                 use.hidden = true;
@@ -642,7 +680,7 @@
             audio.ontimeupdate = updateTime;
             audio.onpause = audio.onended = function () {
                 if (closed) { return; }
-                waiting = false;
+                painter.waiting = waiting = false;
                 render(); resumeScans();
                 if (!decks.some(function (d) { return d.running(); })) {
                     clockLoop.stop(); monitor();
@@ -652,12 +690,13 @@
             audio.onplay = function () {
                 if (!closed) { render(); clockLoop.wake(); }
             };
+            audio.onseeking = position;
             audio.onwaiting = function () {
                 if (!waiting && running() && !audio.seeking && audio.currentTime > 0) { waits++; }
-                waiting = true; status.textContent = 'Buffering…';
+                painter.waiting = waiting = true; position(); status.textContent = 'Buffering…';
             };
             audio.onplaying = audio.onseeked = function () {
-                waiting = false; status.textContent = ''; position();
+                painter.waiting = waiting = false; status.textContent = ''; position();
             };
             seek.oninput = function () { jump(Number(seek.value)); };
             play.onclick = function () {
@@ -719,6 +758,7 @@
             });
             get('level').oninput = mix;
             function layout() {
+                painter.cancel();
                 transfers.forEach(function (transfer) { transfer(active); });
                 rate();
                 get('minus').textContent = active ? '−' : 'Bend −';
@@ -729,7 +769,7 @@
                 render();
             }
             render(); rate();
-            return {layout: layout, running: running, report: report, position: position,
+            return {layout: layout, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
                 measure: function () { needleWidth = wave.clientWidth || 0; position(); },
                 resumeScan: function () {
@@ -745,7 +785,7 @@
                     drawMarks(); rate();
                 },
                 destroy: function () {
-                    ++serial; abortScan();
+                    painter.cancel(); ++serial; abortScan();
                     stop(); audio.removeAttribute('src'); audio.load(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
