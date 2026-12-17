@@ -261,3 +261,11 @@
     #jam-dj .mx-dial .tempo { font-size: clamp(15px,4.7vw,20px); }
     #jam-dj .mx-summary { width: 100%; text-align: center; }
 }
+
+/* Engine selection lives in Controls; it applies only on the next Load. */
+#jam-dj .dj-engine-row { flex-wrap: wrap; margin: 6px 0; font-size: 12px; }
+#jam-dj .dj-engine-row label { flex: 1; flex-wrap: wrap; justify-content: flex-start; }
+#jam-dj .dj-engine-row select { max-width: 100%; }
+#jam-dj .dj-engine-now { color: #aebed0; white-space: nowrap; }
+#jam-dj .mx-diagnostics { flex-wrap: wrap; }
+#jam-dj .mx-stat-a, #jam-dj .mx-stat-b { white-space: normal; }

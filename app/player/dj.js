@@ -1,4 +1,4 @@
-/* DJ 0.2.4 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.5 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -85,6 +85,9 @@
             '<div><strong>DECK ' + side + '</strong><select class="tracks" aria-label="Queue"></select>' +
             '<button class="load">Load ' + side + '</button></div>' +
             '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
+            '<div class="dj-engine-row"><label>Engine (next Load) <select class="dj-engine">' +
+            '<option value="stream">Stream</option><option value="local">Preload (native)</option>' +
+            '<option value="pcm">PCM (no Key lock)</option></select></label><small class="dj-engine-now">Stream</small></div>' +
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
             '<div class="dj-wave" title="Click or tap to seek">' +
             '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
@@ -134,6 +137,232 @@
             if (active) { destination.appendChild(node); }
             else { home.insertBefore(node, marker); }
         };
+    }
+
+    // Alternative engines are selected before Load; never swap a playing deck.
+    // Keep only one full stereo PCM track per page, including an in-flight decode.
+    var localTail = Promise.resolve(), pcmOwner = null;
+    var compressedLimit = 40 * 1048576, pcmLimit = 192 * 1048576, pcmRateHz = 44100;
+    function localBytes(response, job) {
+        if (!response.ok || response.status === 206) { throw Error('Full stream unavailable'); }
+        if (Number(response.headers.get('content-length')) > compressedLimit) { throw Error('File exceeds 40 MiB'); }
+        if (!response.body || !response.body.getReader) { throw Error('Streaming fetch unavailable'); }
+        var reader = response.body.getReader(), chunks = [], bytes = 0;
+        function next() {
+            return reader.read().then(function (item) {
+                if (job.cancelled) { throw Error('Cancelled'); }
+                if (item.done) { return new Blob(chunks, {type: response.headers.get('content-type') || ''}); }
+                bytes += item.value.byteLength;
+                if (bytes > compressedLimit) { job.controller.abort(); throw Error('File exceeds 40 MiB'); }
+                chunks.push(item.value);
+                job.progress('Preloading ' + (bytes / 1048576).toFixed(1) + ' MiB');
+                return next();
+            });
+        }
+        return next();
+    }
+
+    function deckAudio(ctx, gain) {
+        var native = new Audio(), media = ctx.createMediaElementSource(native);
+        native.crossOrigin = 'anonymous'; native.preload = 'metadata';
+        media.connect(gain);
+        var lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
+            return name in native;
+        })[0];
+        var api = {}, mode = 'stream', url = '', objectUrl, job, problem, loading = false;
+        var buffer, source, offset = 0, anchor = 0, speed = 1, ended = false, timer;
+        var rateWrites = 0, lockWrites = 0;
+        function emit(name) { if (api['on' + name]) { api['on' + name](); } }
+        ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
+            'waiting','playing','seeked'].forEach(function (name) {
+            native['on' + name] = function () {
+                if (mode !== 'pcm' && !loading && url && (name !== 'error' || native.error)) { emit(name); }
+            };
+        });
+        function pcmTime(at) {
+            var now = at == null ? ctx.currentTime : at;
+            return buffer ? Math.min(buffer.duration, Math.max(0, offset + (source ? (now - anchor) * speed : 0))) : 0;
+        }
+        function detach() {
+            clearInterval(timer); timer = null;
+            if (!source) { return; }
+            var node = source; source = null; node.onended = null;
+            try { node.stop(); } catch (_) { /* already ended */ }
+            node.disconnect();
+        }
+        function launch() {
+            if (!buffer || offset >= buffer.duration) { return; }
+            var node = ctx.createBufferSource();
+            node.buffer = buffer; node.connect(gain);
+            anchor = ctx.currentTime;
+            node.playbackRate.setValueAtTime(speed, anchor);
+            node.onended = function () {
+                if (source !== node) { return; }
+                offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
+            };
+            try { node.start(anchor, offset); } catch (err) { node.disconnect(); throw err; }
+            source = node;
+            timer = setInterval(function () { emit('timeupdate'); }, 200);
+        }
+        api.play = function () {
+            if (loading || problem) { return Promise.reject(Error('Audio not ready')); }
+            if (mode !== 'pcm') { return native.play(); }
+            if (!buffer) { return Promise.reject(Error('PCM not ready')); }
+            if (source) { return Promise.resolve(); }
+            if (ended || offset >= buffer.duration) { offset = 0; ended = false; }
+            try { launch(); emit('play'); emit('playing'); return Promise.resolve(); }
+            catch (err) { return Promise.reject(err); }
+        };
+        api.pause = function () {
+            if (mode !== 'pcm') { native.pause(); return; }
+            if (!source) { return; }
+            offset = pcmTime(); detach(); emit('timeupdate'); emit('pause');
+        };
+        api.setRate = function (value, lock) {
+            if (!isFinite(value) || value <= 0) { return; }
+            if (mode === 'pcm') {
+                if (Math.abs(speed - value) < 1e-7) { return; }
+                // Re-anchor before changing the AudioParam. No stop, start, seek,
+                // HTMLMediaElement rate change or pitch-correction reconfiguration.
+                var now = ctx.currentTime, position = pcmTime(now);
+                if (source) { source.playbackRate.setValueAtTime(value, now); }
+                offset = position; anchor = now; speed = value; rateWrites++;
+                return;
+            }
+            // A Bend must not reconfigure the native pitch correction. BPM edits,
+            // layout changes and unchanged faders must not write playbackRate either.
+            if (lockProp && native[lockProp] !== !!lock) { native[lockProp] = !!lock; lockWrites++; }
+            if (Math.abs(native.playbackRate - value) >= 1e-7) { native.playbackRate = value; rateWrites++; }
+        };
+        function releaseJob(old) {
+            if (pcmOwner === old) { pcmOwner = null; }
+        }
+        function clear() {
+            var old = job; job = null;
+            if (old) {
+                old.cancelled = true; old.controller.abort();
+                if (old.done) { releaseJob(old); }
+            }
+            loading = true; url = ''; detach(); buffer = null;
+            native.pause(); native.removeAttribute('src'); native.load();
+            if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+            offset = anchor = 0; speed = 1; ended = false; problem = null;
+        }
+        api.loadTrack = function (href, selected, seconds, progress) {
+            clear(); url = href;
+            mode = selected = selected === 'pcm' || selected === 'local' ? selected : 'stream';
+            rateWrites = lockWrites = 0;
+            if (mode === 'stream') {
+                native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
+            }
+            var local = job = {controller: new AbortController(), progress: progress, cancelled: false, done: false};
+            function valid() { return !local.cancelled && job === local; }
+            function fail(err) {
+                if (!valid()) { return; }
+                local.controller.abort();
+                loading = false;
+                var known = ['Full stream unavailable','File exceeds 40 MiB','Streaming fetch unavailable',
+                    'PCM requires known duration within 192 MiB','Only one PCM deck at a time','Incomplete stream',
+                    'PCM exceeds stereo / 192 MiB limit','Preload timed out'];
+                problem = known.indexOf(err && err.message) >= 0 ? err.message : 'Preload / decode failed';
+                if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+                emit('error');
+            }
+            progress('Preload queued…');
+            function run() {
+                if (!valid()) { return; }
+                if (selected === 'pcm') {
+                    if (!(seconds > 0) || seconds * pcmRateHz * 8 > pcmLimit) { throw Error('PCM requires known duration within 192 MiB'); }
+                    if (pcmOwner && pcmOwner !== local) { throw Error('Only one PCM deck at a time'); }
+                    pcmOwner = local;
+                }
+                var timedOut = false, timeout = setTimeout(function () { timedOut = true; local.controller.abort(); }, 120000);
+                progress('Preloading full track…');
+                return fetch(href, {signal: local.controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer'})
+                    .then(function (r) { return localBytes(r, local); })
+                    .then(function (blob) {
+                        clearTimeout(timeout);
+                        if (!valid()) { return; }
+                        if (timedOut) { throw Error('Preload timed out'); }
+                        objectUrl = URL.createObjectURL(blob);
+                        if (selected === 'local') {
+                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load(); return;
+                        }
+                        progress('Decoding PCM…');
+                        return blob.arrayBuffer().then(function (bytes) {
+                            if (!valid()) { return; }
+                            var offline = new OfflineAudioContext(2, 1, pcmRateHz);
+                            return offline.decodeAudioData(bytes);
+                        }).then(function (decoded) {
+                            if (!valid()) { return; }
+                            if (!decoded || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > pcmLimit) {
+                                throw Error('PCM exceeds stereo / 192 MiB limit');
+                            }
+                            if (Math.abs(seconds - decoded.duration) > Math.max(2, seconds * 0.02)) { throw Error('Incomplete stream'); }
+                            buffer = decoded; loading = false; emit('loadedmetadata'); emit('durationchange');
+                        });
+                    }, function (err) {
+                        clearTimeout(timeout); throw timedOut ? Error('Preload timed out') : err;
+                    });
+            }
+            // Serialise the extra downloads / decodes; an aborted decode may
+            // still finish in the browser, so do not overlap it with the next job.
+            localTail = localTail.then(run).catch(fail).then(function () {
+                local.done = true;
+                if (!valid() || !buffer || selected !== 'pcm') { releaseJob(local); }
+            }, function () { local.done = true; releaseJob(local); });
+        };
+        api.destroy = function () { clear(); media.disconnect(); };
+        function property(name, get, set) { Object.defineProperty(api, name, {get: get, set: set}); }
+        property('src', function () { return url; });
+        property('analysisSrc', function () { return objectUrl || url; });
+        property('mode', function () { return mode; });
+        property('loading', function () { return loading; });
+        property('problem', function () { return problem; });
+        property('lockSupported', function () { return mode !== 'pcm' && !!lockProp; });
+        property('rateWrites', function () { return rateWrites; });
+        property('lockWrites', function () { return lockWrites; });
+        property('error', function () { return problem || (mode !== 'pcm' && !loading && native.error); });
+        property('duration', function () { return loading ? NaN : mode === 'pcm' ? (buffer ? buffer.duration : NaN) : native.duration; });
+        property('readyState', function () { return loading ? 0 : mode === 'pcm' ? (buffer ? 4 : 0) : native.readyState; });
+        property('paused', function () { return loading || (mode === 'pcm' ? !source : native.paused); });
+        property('ended', function () { return !loading && (mode === 'pcm' ? ended : native.ended); });
+        property('seeking', function () { return mode !== 'pcm' && native.seeking; });
+        property('playbackRate', function () { return mode === 'pcm' ? speed : native.playbackRate; });
+        property('buffered', function () {
+            return mode === 'pcm' ? {length: buffer ? 1 : 0, start: function () { return 0; },
+                end: function () { return buffer.duration; }} : native.buffered;
+        });
+        property('currentTime', function () { return mode === 'pcm' ? pcmTime() : native.currentTime; }, function (value) {
+            if (mode !== 'pcm') { native.currentTime = value; return; }
+            if (!buffer || !isFinite(value)) { return; }
+            var wasPlaying = !!source;
+            detach(); offset = Math.max(0, Math.min(value, buffer.duration)); ended = offset >= buffer.duration;
+            emit('seeking');
+            if (wasPlaying && !ended) { launch(); }
+            emit('seeked'); emit('timeupdate');
+            if (wasPlaying && ended) { emit('ended'); }
+        });
+        return api;
+    }
+
+    // Use a separate wall clock, even in Controls. A long JS callback gap is
+    // not proof of an audio stall; count only observed lack of media progress.
+    function playbackProbe() {
+        var last, since, count = 0, max = 0, counted = false;
+        function resetSample() { last = since = null; counted = false; }
+        return {reset: function () { count = max = 0; resetSample(); }, interrupt: resetSample,
+            sample: function (t, mediaTime, running) {
+                if (!running || !isFinite(mediaTime)) { resetSample(); return; }
+                if (last == null || Math.abs(mediaTime - last) >= 0.005) {
+                    last = mediaTime; since = t; counted = false; return;
+                }
+                var gap = t - since;
+                if (gap >= 350) {
+                    if (!counted) { count++; counted = true; }
+                    max = Math.max(max, gap);
+                }
+            }, summary: function () { return 'stall ' + count + '/' + Math.round(max) + 'ms'; }};
     }
 
     // Cache in source-time coordinates. Changes to pitch and zoom only
@@ -291,7 +520,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.4</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.5</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
@@ -327,7 +556,7 @@
         }, function (fps, mean, gaps, target, longest) {
             if (!stats.checked || !active) { return; }
             summary.textContent = fps.toFixed(1) + '/' + target + ' fps · JS ' +
-                mean.toFixed(2) + ' ms · >50 ms: ' + gaps + ' · max ' + Math.round(longest) + ' ms';
+                mean.toFixed(2) + ' ms · >50 ms: ' + gaps + ' · max ' + Math.round(longest) + ' ms' + ' / ctx ' + ctx.state;
             decks.forEach(function (d) { d.report(); });
         });
         function monitor() {
@@ -349,7 +578,8 @@
         }
         function visibility() {
             clockLoop.stop();
-            decks.forEach(function (d) { d.cancelMotion(); });
+            decks.forEach(function (d) { d.cancelMotion(); d.resetProbe(); });
+            if (document.hidden) { releaseAll(); }
             if (!document.hidden && !closed) { resize(); clockLoop.wake(); }
         }
         function mix() {
@@ -363,7 +593,7 @@
         function deck(el, index) {
             var refs = Object.create(null);
             function get(name) { return refs[name] || (refs[name] = el.querySelector('.' + name)); }
-            var audio = new Audio(), gain = ctx.createGain(), list = get('tracks');
+            var gain = ctx.createGain(), audio = deckAudio(ctx, gain), list = get('tracks');
             var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
             var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
@@ -396,9 +626,6 @@
             }
             disable(true);
             var tracks = player.queue.slice();
-            audio.crossOrigin = 'anonymous';
-            audio.preload = 'metadata';
-            ctx.createMediaElementSource(audio).connect(gain);
             gain.connect(master);
             tracks.forEach(function (song, n) {
                 list.add(new Option((n + 1) + ' · ' + song.artist + ' — ' + song.name, n));
@@ -407,9 +634,14 @@
             get('load').disabled = !list.length;
             if (!list.length) { status.textContent = 'Add songs to Queue first.'; }
 
-            var lockProp = 'preservesPitch' in audio ? 'preservesPitch' : 'mozPreservesPitch';
-            lock.disabled = !(lockProp in audio);
-            lock.checked = !lock.disabled;
+            var nativeLock = true, engineSelect = get('dj-engine');
+            function engineStatus() {
+                lock.disabled = !audio.lockSupported;
+                lock.checked = audio.lockSupported && nativeLock;
+                get('dj-engine-now').textContent = audio.mode === 'pcm' ? 'PCM · pitch changes' :
+                    audio.mode === 'local' ? 'Preloaded' : 'Stream';
+            }
+            engineStatus();
             var wave = get('dj-wave'), canvas = get('dj-peaks'), needle = get('dj-needle');
             var info = get('dj-info'), use = get('dj-use'), scan = get('dj-scan');
             var cancelScan, requested = false, edited = false, sourceSeconds;
@@ -420,6 +652,11 @@
             }
             var waits = 0, waiting = false, deferred = false, needleWidth = 0, lastPixel = -1;
             var line = dialog.querySelector(index ? '.mx-stat-b' : '.mx-stat-a');
+            var probe = playbackProbe(), wanted = false, unexpected = 0;
+            function samplePlayback() {
+                probe.sample(performance.now(), audio.currentTime, !document.hidden && wanted &&
+                    running() && !audio.seeking);
+            }
             function running() { return !audio.paused && !audio.ended; }
             function report() {
                 if (!stats.checked) { return; }
@@ -431,7 +668,9 @@
                     }
                 }
                 line.textContent = (index ? 'B ' : 'A ') + ahead.toFixed(1) +
-                    's · wait ' + waits + (waiting ? '…' : '') +
+                    's · wait ' + waits + (waiting ? '…' : '') + ' · ' + audio.mode +
+                    ' · ' + probe.summary() + ' · pause ' + unexpected +
+                    ' · rate ' + audio.rateWrites + '/' + audio.lockWrites +
                     (cancelScan ? ' · scan' : deferred ? ' · queued' : '');
             }
             function resizeLane() {
@@ -500,7 +739,7 @@
                 finishScan();
             }
             function analyse(force) {
-                if (closed || !marks || (!force && requested)) { return; }
+                if (closed || !marks || audio.loading || audio.error || (!force && requested)) { return; }
                 var seconds = duration(), token = serial;
                 if (!seconds) { info.textContent = 'Waiting for duration'; return; }
                 requested = true;
@@ -520,7 +759,7 @@
                 deferred = false;
                 scan.textContent = 'Cancel';
                 info.textContent = 'Queued…';
-                cancelScan = window.JamstashAnalyse(audio.src, seconds, function (message) {
+                cancelScan = window.JamstashAnalyse(audio.analysisSrc, seconds, function (message) {
                     if (token === serial && info.textContent !== message) { info.textContent = message; }
                 }, function (data) {
                     if (closed || token !== serial) { return; }
@@ -570,8 +809,8 @@
                 get('dj-half').disabled = !scaleBpm(0.5);
                 get('dj-double').disabled = !scaleBpm(2);
                 var value = Number(pitch.value);
-                audio.playbackRate = 1 + (value + bend) / 100;
-                if (!lock.disabled) { audio[lockProp] = lock.checked; }
+                try { audio.setRate(1 + (value + bend) / 100, !lock.disabled && lock.checked); }
+                catch (_) { status.textContent = 'Speed change unavailable'; }
                 get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
                 get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
             }
@@ -611,9 +850,10 @@
                 });
                 drawMarks();
             }
-            function stop() { ++attempt; preview = false; audio.pause(); render(); }
+            function stop() { ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
             function start() {
                 var request = ++attempt;
+                wanted = true; probe.interrupt();
                 function fail() {
                     if (request !== attempt || closed) { return; }
                     stop();
@@ -624,6 +864,7 @@
             function jump(t) {
                 try {
                     if (!audio.readyState || t > audio.duration) { throw new Error(); }
+                    probe.interrupt();
                     audio.currentTime = t;
                     return true;
                 } catch (_) { status.textContent = 'Seek unavailable. Check stream range support.'; return false; }
@@ -632,6 +873,9 @@
                 var song = tracks[list.selectedIndex];
                 if (!song || !song.url) { status.textContent = 'No stream URL.'; return; }
                 if (!audio.paused) { status.textContent = 'Pause before loading.'; return; }
+                if (engineSelect.value === 'pcm' && decks.some(function (d) { return d.running() || d.scanning(); })) {
+                    status.textContent = 'Pause both decks and finish scans before PCM Load.'; return;
+                }
                 var url;
                 try { url = new URL(song.url, document.baseURI); }
                 catch (_) { status.textContent = 'Invalid stream URL.'; return; }
@@ -641,7 +885,7 @@
                 }
                 var token = ++serial;
                 abortScan();
-                waits = 0; painter.waiting = waiting = deferred = false;
+                waits = unexpected = 0; probe.reset(); painter.waiting = waiting = deferred = false;
                 requested = edited = false;
                 sourceSeconds = Number(song.duration) || 0;
                 use.hidden = true;
@@ -654,9 +898,11 @@
                 get('titleLine').textContent = list.options[list.selectedIndex].text;
                 status.textContent = 'Loading…';
                 taps = []; clearing = false; pitch.value = 0; bend = 0;
-                audio.src = url.href;
-                audio.load();
                 marks = null; flags();
+                audio.loadTrack(url.href, engineSelect.value, sourceSeconds, function (message) {
+                    if (!closed && token === serial) { status.textContent = message; }
+                });
+                engineStatus();
                 store.read(key, function (saved) {
                     if (closed || serial !== token) { return; }
                     marks = saved || {cue: 0, hot: [], bpm: Number(song.bpm) || null};
@@ -665,7 +911,7 @@
                 });
             };
             function ready() {
-                if (marks && !audio.error) {
+                if (marks && !audio.loading && !audio.error) {
                     disable(false);
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
                     rate(); render(); flags(); analyse(false);
@@ -675,11 +921,14 @@
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
                 disable(true);
-                status.textContent = 'Stream error. Check format, login and CORS.';
+                status.textContent = audio.problem || 'Stream error. Check format, login and CORS.';
             };
             audio.ontimeupdate = updateTime;
             audio.onpause = audio.onended = function () {
                 if (closed) { return; }
+                if (!audio.paused && !audio.ended) { return; }
+                if (wanted && !audio.ended && audio.paused) { unexpected++; }
+                wanted = false; probe.interrupt();
                 painter.waiting = waiting = false;
                 render(); resumeScans();
                 if (!decks.some(function (d) { return d.running(); })) {
@@ -688,9 +937,9 @@
             };
             audio.ondurationchange = function () { render(); flags(); analyse(false); };
             audio.onplay = function () {
-                if (!closed) { render(); clockLoop.wake(); }
+                if (!closed) { wanted = true; probe.interrupt(); render(); clockLoop.wake(); }
             };
-            audio.onseeking = position;
+            audio.onseeking = function () { probe.interrupt(); position(); };
             audio.onwaiting = function () {
                 if (!waiting && running() && !audio.seeking && audio.currentTime > 0) { waits++; }
                 painter.waiting = waiting = true; position(); status.textContent = 'Buffering…';
@@ -744,7 +993,8 @@
                 pitch.value = target.toFixed(2); rate();
             };
             get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; rate(); };
-            pitch.oninput = lock.onchange = rate;
+            pitch.oninput = rate;
+            lock.onchange = function () { if (!lock.disabled) { nativeLock = lock.checked; rate(); } };
             get('reset').onclick = function () { pitch.value = 0; rate(); };
             var bends = [false, false];
             function bendTo(i, down) {
@@ -770,6 +1020,8 @@
             }
             render(); rate();
             return {layout: layout, cancelMotion: painter.cancel, running: running, report: report, position: position,
+                samplePlayback: samplePlayback, resetProbe: probe.interrupt,
+                scanning: function () { return !!cancelScan; },
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
                 measure: function () { needleWidth = wave.clientWidth || 0; position(); },
                 resumeScan: function () {
@@ -786,9 +1038,14 @@
                 },
                 destroy: function () {
                     painter.cancel(); ++serial; abortScan();
-                    stop(); audio.removeAttribute('src'); audio.load(); gain.disconnect(); }};
+                    stop(); audio.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
+        var probeTick = 0, probeTimer = setInterval(function () {
+            if (closed || document.hidden) { return; }
+            decks.forEach(function (d) { d.samplePlayback(); });
+            if (++probeTick % 5 === 0 && stats.checked) { decks.forEach(function (d) { d.report(); }); }
+        }, 200);
         cross.oninput = volume.oninput = mix;
         mix();
         function releaseAll() { releases.forEach(function (release) { release(); }); }
@@ -826,6 +1083,7 @@
         window.addEventListener('blur', releaseAll);
         function cleanup() {
             closed = true;
+            clearInterval(probeTimer);
             clockLoop.stop();
             if (observer) { observer.disconnect(); }
             window.removeEventListener('resize', resize);

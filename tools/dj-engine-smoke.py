@@ -1,0 +1,244 @@
+"""Standalone DJ UI/audio graph test; no Airsonic, Bower or credentials needed.
+Run from the repository root. Optional --track-a/--track-b use local MP3s (ffprobe).
+The waveform cache is synthetic; the media element and Web Audio graph are real.
+"""
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import threading
+import wave
+from array import array
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+HTML = '''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="dj.css"><style>body{background:#222;color:white;margin:0}</style>
+<button id="open">DJ</button><script>
+var player = {queue: __TRACKS__, onPlaybackCommand: cmd => window.command = cmd};
+var globals = {settings:{Username:'fixture'}};
+// Minimal Angular adapter: execute the actual DJ directive without booting Jamstash.
+var angular = {module:()=>({directive:(name, parts)=>parts[parts.length-1](player, globals).link(
+    {$evalAsync(){},$on(){}}, {on:(event,fn)=>document.querySelector('#open').addEventListener(event,fn),off(){}})})};
+var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[];
+var RealAudio=Audio, realGain=AudioContext.prototype.createGain, realSource=AudioContext.prototype.createBufferSource;
+window.Audio=function(){
+    var a=new RealAudio(), writes={rate:0,lock:0}; audios.push(a);mediaWrites.push(writes);
+    ['playbackRate','preservesPitch','webkitPreservesPitch','mozPreservesPitch'].forEach(name=>{
+        var p=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,name);
+        if(p && p.get && p.set) Object.defineProperty(a,name,{configurable:true,
+            get:()=>p.get.call(a),set:v=>{writes[name==='playbackRate'?'rate':'lock']++;p.set.call(a,v);}});
+    });return a;
+};
+AudioContext.prototype.createGain=function(){
+    var g=realGain.call(this),meter=this.createAnalyser();g.connect(meter);gains.push(g);contexts.push(this);
+    g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max(...a.map(Math.abs));};return g;
+};
+AudioContext.prototype.createBufferSource=function(){
+    var n=realSource.call(this),rec={node:n,starts:0,stops:0};nodes.push(rec);
+    var start=n.start.bind(n),stop=n.stop.bind(n);
+    n.start=(...args)=>{rec.starts++;return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
+    return n;
+};
+</script><script src="dj-analysis.js"></script><script src="dj.js"></script>'''
+
+class Handler(SimpleHTTPRequestHandler):
+    """Local static HTTP fixture with single byte-range support for media playback."""
+    def log_message(self, *args):
+        pass
+
+    def send_head(self):
+        self.remaining = None
+        path = Path(self.translate_path(self.path))
+        if path.suffix not in ('.mp3', '.wav') or not path.is_file():
+            return super().send_head()
+        size = path.stat().st_size
+        header = self.headers.get('Range')
+        start, end = 0, size - 1
+        if header:
+            m = re.fullmatch(r'bytes=(\d*)-(\d*)', header)
+            if not m or not any(m.groups()):
+                self.send_error(416)
+                return None
+            if m[1]:
+                start = int(m[1]); end = min(end, int(m[2])) if m[2] else end
+            else:
+                start = max(0, size - int(m[2]))
+            if not 0 <= start <= end < size:
+                self.send_response(416); self.send_header('Content-Range', f'bytes */{size}'); self.end_headers()
+                return None
+        f = path.open('rb'); f.seek(start)
+        self.remaining = end - start + 1
+        self.send_response(206 if header else 200)
+        self.send_header('Content-Type', self.guess_type(str(path)))
+        self.send_header('Content-Length', str(self.remaining))
+        self.send_header('Accept-Ranges', 'bytes')
+        if header:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        return f
+
+    def copyfile(self, source, output):
+        if self.remaining is None:
+            return super().copyfile(source, output)
+        try:
+            while self.remaining:
+                data = source.read(min(65536, self.remaining))
+                if not data:
+                    break
+                output.write(data); self.remaining -= len(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def make_track(tmp, i, original):
+    if original:
+        original = Path(original).expanduser().resolve()
+        name = f'track-{i}.mp3'
+        shutil.copyfile(original, tmp / name)
+        seconds = float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration',
+                    '-of','default=noprint_wrappers=1:nokey=1',str(original)], text=True).strip())
+    else:
+        name, seconds = f'track-{i}.wav', 24
+        pcm = array('h')
+        for n in range(44100):
+            x = int(9000*math.sin(2*math.pi*(220+i*110)*n/44100))
+            pcm.extend((x,x))
+        if os.sys.byteorder != 'little':
+            pcm.byteswap()
+        with wave.open(str(tmp / name),'wb') as f:
+            f.setparams((2,2,44100,0,'NONE','raw')); f.writeframes(pcm.tobytes()*seconds)
+    return dict(name=f'Track {i}',artist='Fixture',url=name,id=i,duration=seconds,bpm=[164.72,173.36][i])
+
+
+def smoke(page, tracks, actual):
+    # Use cached synthetic peaks so the test isolates playback instead of scanning.
+    page.evaluate('''async tracks=>{
+        const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('jamstash-dj',1);
+            r.onupgradeneeded=()=>r.result.createObjectStore('tracks');r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
+        await new Promise((resolve,reject)=>{const tx=db.transaction('tracks','readwrite');
+            for(const song of tracks){const u=new URL(song.url,document.baseURI);
+                tx.objectStore('tracks').put({cue:0,hot:[],bpm:song.bpm,analysis:{seconds:song.duration,bpm:song.bpm,scanVersion:2,
+                    peaks:new Uint8Array(1600).fill(100),detail:new Uint8Array(Math.ceil(song.duration*100)).fill(100)}},
+                    JSON.stringify([u.origin,u.pathname,'fixture',song.id]));}
+            tx.oncomplete=resolve;tx.onerror=reject;});db.close();
+    }''', tracks)
+    page.locator('#open').click()
+    assert page.evaluate("player.djActive && command==='pause'")
+    page.locator('.mx-mode').click()
+    a,b=[page.locator('#jam-dj section').nth(i) for i in range(2)]
+    def load(deck,mode):
+        deck.locator('.dj-engine').select_option(mode)
+        deck.locator('.load').click()
+        deck.locator('.play').wait_for(state='visible')
+        page.wait_for_function('''i=>{const d=document.querySelectorAll('#jam-dj section')[i];
+            return !d.querySelector('.play').disabled && d.querySelector('.dj-info').textContent.includes('Detected');}''',
+            arg=0 if deck==a else 1,timeout=120000)
+    load(a,'stream'); load(b,'local')
+    page.wait_for_function('audios.every(a=>a.readyState>=1)',timeout=30000)
+    assert page.evaluate("audios[1].src.startsWith('blob:')")
+    if actual:
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+    a.locator('.play').click(); b.locator('.play').click()
+    page.wait_for_function('!audios[0].paused && !audios[1].paused && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
+    b.locator('.sync').click()
+    page.locator('.mx-stats').check(); page.locator('.mx-limit').select_option('30')
+    page.locator('.mx-mode').click()
+    def hold(side, button, milliseconds=800):
+        loc=page.locator(f'.mx-{side} .{button}'); loc.hover(); page.mouse.down()
+        page.wait_for_timeout(milliseconds); page.mouse.up()
+    before=page.evaluate('({...mediaWrites[1],t:audios[1].currentTime})')
+    hold('B','plus'); hold('B','minus')
+    after=page.evaluate('({...mediaWrites[1],t:audios[1].currentTime,paused:audios[1].paused})')
+    assert after['rate']-before['rate']==4,(before,after)
+    assert after['lock']==before['lock'],(before,after)
+    native_progress=after['t']-before['t']
+    print(f'Native preload: 4 rate changes, no Key Lock rewrite; position advanced {native_progress:.3f}s; paused={after["paused"]}',flush=True)
+    if after['paused'] or native_progress<=1.0:
+        print('Native playback interruption observed; continuing PCM comparison',flush=True)
+    page.locator('.mx-mode').click()
+    for i,deck in enumerate((a,b)):
+        if not page.evaluate(f'audios[{i}].paused'):
+            deck.locator('.play').click()
+    load(b,'pcm')
+    assert b.locator('.lock').is_disabled() and not b.locator('.lock').is_checked()
+    if actual:
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+    b.locator('.sync').click(); a.locator('.play').click(); b.locator('.play').click()
+    page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
+    page.locator('.mx-mode').click()
+    page.wait_for_function("document.querySelector('.mx-stat-b').textContent.includes('pcm')")
+    before=page.locator('.mx-B .mx-clock').inner_text()
+    native_before=page.evaluate('({...mediaWrites[1]})')
+    def secs(t):
+        m,s=t.split(':'); return float(m)*60+float(s)
+    hold('B','plus'); hold('B','minus')
+    after=page.locator('.mx-B .mx-clock').inner_text()
+    assert secs(after)-secs(before)>1.0,(before,after)
+    assert page.evaluate('nodes.length===1 && nodes[0].starts===1 && nodes[0].stops===0')
+    assert page.evaluate('audios[1].paused')
+    assert page.evaluate('({...mediaWrites[1]})')==native_before
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    print('PCM: audible on both decks, clock advanced, no source restart/stop during Bend',flush=True)
+    for w,h in [(375,667),(667,375),(1366,768)]:
+        page.set_viewport_size(dict(width=w,height=h))
+        page.wait_for_timeout(100)
+        bounds=page.locator('#jam-dj').evaluate('''d=>Array.from(d.querySelectorAll('.mx-play .play,.mx-bend button,.mx-cue button,.mx-cross .cross'))
+            .every(n=>{let r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=-1&&r.left>=-1&&r.bottom<=innerHeight+1&&r.right<=innerWidth+1})''')
+        assert bounds,(w,h)
+    page.locator('.mx-mode').click()
+    b.locator('.seek').evaluate("el=>{el.value=10;el.oninput()}")
+    assert page.evaluate('nodes.length===2 && nodes[0].stops===1 && nodes[1].starts===1')
+    b.locator('.play').click(); b.locator('.set').click(); b.locator('.hold').hover();page.mouse.down()
+    page.wait_for_function('nodes.length===3 && nodes[2].starts===1');page.mouse.up()
+    assert page.evaluate('nodes[2].stops===1')
+    page.locator('.mx-exit').click(); page.wait_for_function('!player.djActive && contexts[0].state==="closed"')
+    assert page.evaluate('audios.every(a=>a.paused)')
+    print('PCM seek, CUE, cleanup and Mix bounds passed',flush=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--track-a');parser.add_argument('--track-b');parser.add_argument('--headed',action='store_true')
+    args=parser.parse_args()
+    if bool(args.track_a)!=bool(args.track_b):
+        parser.error('Supply both --track-a and --track-b, or neither')
+    with TemporaryDirectory() as folder, sync_playwright() as pw:
+        tmp=Path(folder); tracks=[make_track(tmp,0,args.track_a),make_track(tmp,1,args.track_b)]
+        for name in ('dj.js','dj.css','dj-analysis.js'):
+            shutil.copy(ROOT/'app/player'/name,tmp/name)
+        (tmp/'player').mkdir();shutil.copy(ROOT/'app/player/dj-worker.js',tmp/'player/dj-worker.js')
+        (tmp/'index.html').write_text(HTML.replace('__TRACKS__',json.dumps(tracks)),encoding='utf-8')
+        server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=folder))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        engine=os.environ.get('DJ_BROWSER','webkit'); launch={'headless':not args.headed}
+        if engine=='chromium' and os.environ.get('CHROMIUM'):
+            launch['executable_path']=os.environ['CHROMIUM']
+        try:
+            browser=getattr(pw,engine).launch(**launch)
+            print(f'{engine} {browser.version}; media={"MP3" if args.track_a else "generated WAV"}',flush=True)
+            page=browser.new_page(viewport={'width':1366,'height':768});page.set_default_timeout(15000)
+            errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/')
+            try:
+                smoke(page,tracks,bool(args.track_a));assert not errors,errors
+                print('DJ engine smoke PASS',flush=True)
+            except Exception:
+                print('Browser errors:',errors,flush=True)
+                print('Status:',page.locator('.dj-deck-status').all_text_contents(),flush=True)
+                raise
+            finally:
+                browser.close()
+        finally:
+            server.shutdown();server.server_close()
+
+if __name__=='__main__':
+    main()
