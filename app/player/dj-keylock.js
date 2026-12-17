@@ -7,9 +7,10 @@ class JamstashKeyLock extends AudioWorkletProcessor {
     static get parameterDescriptors() {
         return [{name: 'speed', defaultValue: 1, minValue: 0.8, maxValue: 1.2, automationRate: 'k-rate'}];
     }
-    constructor() {
+    constructor(options) {
         super();
-        this.live = true;
+        this.live = !(options && options.processorOptions && options.processorOptions.probe);
+        if (!this.live) return;
         this.port.onmessage = () => { this.live = false; };
         this.hop = Math.round(sampleRate * 0.012);
         this.delay = this.hop * 2;
@@ -72,4 +73,9 @@ class JamstashKeyLock extends AudioWorkletProcessor {
         return true;
     }
 }
-registerProcessor('jamstash-keylock', JamstashKeyLock);
+// A timed-out worklet load may finish after a later Retry. Registration
+// is idempotent even when the same module is evaluated under another URL.
+if (!globalThis.jamstashKeyLock029Registered) {
+    registerProcessor('jamstash-keylock-029', JamstashKeyLock);
+    globalThis.jamstashKeyLock029Registered = true;
+}

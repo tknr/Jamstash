@@ -1,4 +1,4 @@
-/* DJ 0.2.8 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.9 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -163,13 +163,180 @@
         return next();
     }
 
+    // Key Lock is optional. Initialization must never replace the shared
+    // AudioContext or touch a deck's source/buffer. All retries start idle.
+    var keyLockName = 'jamstash-keylock-029';
+    function keyLockSupport(ctx, changed, canInit) {
+        var closed = false, busy = false, controller;
+        var maxAttempts = 4;
+        var support = {ready: false, state: 'Not checked', attempts: 0, secure: false,
+            api: '', route: '', path: '', http: '', resume: '', error: '', runtime: ''};
+        function describe(err) {
+            return (err && (err.name || 'Error') + ': ' + (err.message || '') || 'Unknown error')
+                .replace(/https?:\/\/[^\s]+/g, '[URL]').replace(/[\r\n]/g, ' ').slice(0, 220);
+        }
+        function signal() { if (!closed) { changed(); } }
+        function bounded(promise, ms, label, abort) {
+            return new Promise(function (resolve, reject) {
+                var timer = setTimeout(function () {
+                    if (abort) { abort(); }
+                    var err = Error(label + ' timed out'); err.name = 'TimeoutError'; reject(err);
+                }, ms);
+                Promise.resolve(promise).then(function (value) {
+                    clearTimeout(timer); resolve(value);
+                }, function (err) { clearTimeout(timer); reject(err); });
+            });
+        }
+        function capabilities() {
+            support.secure = window.isSecureContext === true;
+            try {
+                support.api = !ctx.audioWorklet ? 'audioWorklet missing' :
+                    typeof window.AudioWorkletNode !== 'function' ? 'AudioWorkletNode missing' :
+                    typeof ctx.audioWorklet.addModule !== 'function' ? 'addModule missing' : 'Available';
+            } catch (err) { support.api = describe(err); }
+            return support.secure && support.api === 'Available';
+        }
+        function probe() {
+            // No audio graph connection or PCM allocation. Verify the versioned
+            // processor is registered and the speed parameter is exposed.
+            var node;
+            try {
+                node = new window.AudioWorkletNode(ctx, keyLockName, {
+                    outputChannelCount: [2], processorOptions: {probe: true}
+                });
+                if (!node.parameters.get('speed')) { throw Error('speed parameter missing'); }
+            } finally {
+                if (node) { node.disconnect(); node.port.close(); }
+            }
+        }
+        function load(url, label) {
+            if (closed || !canInit()) { return Promise.reject(Error('Pause both decks before loading Key Lock')); }
+            support.route = label; support.path = url.pathname + url.search; signal();
+            try {
+                // The canonical fallback also uses the standard default
+                // credentials mode (same-origin), without the options object.
+                var request = label === 'Canonical URL' ? ctx.audioWorklet.addModule(url.href) :
+                    ctx.audioWorklet.addModule(url.href, {credentials: 'same-origin'});
+                return bounded(request,
+                    6000, 'addModule').then(function () {
+                        if (!closed) {
+                            try { probe(); }
+                            catch (err) { throw Error('Worklet node: ' + describe(err)); }
+                        }
+                    });
+            } catch (err) { return Promise.reject(err); }
+        }
+        function checkHTTP(url) {
+            // GET, not HEAD: distinguish a missing script, redirect/login page
+            // and unexpected MIME from an opaque Worklet rejection.
+            if (closed) { return Promise.resolve(false); }
+            controller = new AbortController();
+            var local = controller;
+            return bounded(Promise.resolve().then(function () {
+                return fetch(url.href, {credentials: 'same-origin', cache: 'no-store',
+                    redirect: 'error', signal: local.signal});
+            }), 4000, 'Module GET', function () { local.abort(); }).then(function (response) {
+                var mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+                support.http = 'HTTP ' + response.status + ' · ' + (mime || 'no MIME');
+                if (response.body) { response.body.cancel().catch(function () {}); }
+                return response.ok && !response.redirected &&
+                    /^(application|text)\/(x-)?(java|ecma)script$/.test(mime);
+            }, function (err) { support.http = describe(err); return false; }).then(function (ok) {
+                if (controller === local) { controller = null; }
+                signal(); return ok;
+            });
+        }
+        support.canRetry = function () {
+            return !closed && !busy && (!support.ready || !!support.runtime) &&
+                support.attempts < maxAttempts && canInit();
+        };
+        support.initialize = function () {
+            if (!support.canRetry()) { return Promise.resolve(false); }
+            busy = true; support.attempts++; support.ready = false;
+            support.state = 'Initializing';
+            support.error = support.http = support.resume = support.route = support.path = '';
+            var available = capabilities(); signal();
+            function finish(ok, err) {
+                if (closed) { return false; }
+                busy = false; support.ready = ok;
+                support.state = ok ? 'Ready' : 'Failed';
+                support.error = ok ? '' : describe(err);
+                if (ok) { support.runtime = ''; }
+                signal(); return ok;
+            }
+            if (!available) {
+                return Promise.resolve(finish(false, Error(support.secure ? support.api : 'Secure Context required')));
+            }
+            var plain, versioned;
+            try {
+                plain = new URL('player/dj-keylock.js', document.baseURI);
+                if (plain.origin !== location.origin) { throw Error('Worklet must be same-origin'); }
+                versioned = new URL(plain.href);
+                versioned.searchParams.set('v', '029');
+                if (support.attempts > 1) {
+                    versioned.searchParams.set('retry', String(support.attempts) + '-' + Date.now());
+                }
+            } catch (err) { return Promise.resolve(finish(false, err)); }
+            // Called synchronously from opening DJ or the Retry button. Safari
+            // may keep a new context suspended until a user gesture. Never
+            // suspend/close an existing context and never wait indefinitely.
+            var resumed = Promise.resolve();
+            if (ctx.state !== 'running') {
+                try {
+                    resumed = bounded(ctx.resume(), 800, 'AudioContext.resume').then(function () {
+                        support.resume = 'resume resolved';
+                    }, function (err) { support.resume = describe(err); });
+                } catch (err) { support.resume = describe(err); }
+            } else { support.resume = 'already running'; }
+            return resumed.then(function () {
+                if (closed) { throw Error('DJ closed'); }
+                if (!canInit()) { throw Error('Pause both decks before loading Key Lock'); }
+                // A previous timed-out load could have registered its processor
+                // after the timeout. Probe first rather than registering twice.
+                if (support.attempts > 1) {
+                    try { probe(); support.route = 'Already registered'; return; }
+                    catch (_) { /* not registered yet */ }
+                }
+                return load(versioned, 'Versioned URL').catch(function (first) {
+                    support.error = describe(first); signal();
+                    if (closed) { throw first; }
+                    return checkHTTP(versioned).then(function (valid) {
+                        // Try the canonical URL if query-string loading failed.
+                        // Do not overlap a timed-out load automatically; manual
+                        // retry uses a fresh URL and the module is idempotent.
+                        if (!valid || closed || !canInit() || first.name === 'TimeoutError') { throw first; }
+                        try { probe(); support.route = 'Already registered'; return; }
+                        catch (_) { /* try canonical path */ }
+                        return load(plain, 'Canonical URL').catch(function (second) {
+                            throw Error(describe(first) + ' / retry: ' + describe(second));
+                        });
+                    });
+                });
+            }).then(function () { return finish(true); }, function (err) { return finish(false, err); });
+        };
+        support.reportError = function (err) { support.runtime = describe(err); signal(); };
+        support.details = function () {
+            return 'Secure Context: ' + (support.secure ? 'Yes' : 'No') + ' · API: ' + (support.api || 'Checking') +
+                ' · Module: ' + support.state + ' · AudioContext: ' + ctx.state + ' / ' + ctx.sampleRate + ' Hz' +
+                ' · Attempts: ' + support.attempts + '/' + maxAttempts +
+                (support.route ? ' · ' + support.route : '') + (support.path ? ' · ' + support.path : '') +
+                (support.resume ? ' · ' + support.resume : '') +
+                (support.http ? ' · ' + support.http : '') + (support.error ? ' · ' + support.error : '') +
+                (support.runtime ? ' · Processor: ' + support.runtime : '') +
+                (support.attempts >= maxAttempts && (!support.ready || support.runtime) ? ' · Exit DJ and reopen to retry' : '');
+        };
+        support.close = function () { closed = true; if (controller) { controller.abort(); } };
+        return support;
+    }
+
     function deckAudio(ctx, gain, support) {
         var processor, useLock = false;
         function disconnectLock() {
             if (!processor) { return; }
             processor.onprocessorerror = null;
-            processor.port.postMessage(null);
-            processor.disconnect(); processor = null;
+            try { processor.port.postMessage(null); } catch (_) { /* processor already failed */ }
+            try { processor.disconnect(); } catch (_) { /* already disconnected */ }
+            processor = null;
         }
         var native = new Audio(), media = ctx.createMediaElementSource(native);
         native.crossOrigin = 'anonymous'; native.preload = 'metadata';
@@ -204,16 +371,22 @@
             node.buffer = buffer;
             if (useLock && api.lockSupported) {
                 try {
-                    processor = new AudioWorkletNode(ctx, 'jamstash-keylock', {
+                    processor = new window.AudioWorkletNode(ctx, keyLockName, {
                         outputChannelCount: [2], parameterData: {speed: speed}
                     });
                     processor.onprocessorerror = function () {
                         if (source !== node) { return; }
                         node.disconnect(); disconnectLock(); node.connect(gain);
-                        useLock = false; emit('lockerror');
+                        useLock = false;
+                        if (support.reportError) { support.reportError(Error('AudioWorklet processorerror')); }
+                        emit('lockerror');
                     };
                     processor.connect(gain);
-                } catch (_) { disconnectLock(); useLock = false; emit('lockerror'); }
+                } catch (err) {
+                    disconnectLock(); useLock = false;
+                    if (support.reportError) { support.reportError(err); }
+                    emit('lockerror');
+                }
             }
             node.connect(processor || gain);
             anchor = ctx.currentTime;
@@ -634,10 +807,9 @@
     }
 
     function mixer(dialog, player, settings, ctx) {
-        var support = {ready: false};
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.8</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.9</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -648,7 +820,11 @@
             '<label><input type="checkbox" class="mx-smooth" checked> Smooth scroll</label>' +
             '<label><input type="checkbox" class="mx-stats"> Monitor</label>' +
             '<label><input type="checkbox" class="mx-defer"> Defer new scans during playback</label></div>' +
+            '<div class="mx-keylock-panel"><span class="mx-keylock-state" role="status">Key Lock: Checking</span>' +
+            '<button class="mx-keylock-retry" disabled>Retry Key Lock</button>' +
+            '<small class="mx-keylock-details"></small></div>' +
             '<div class="mx-diagnostics" hidden><span class="mx-summary"></span>' +
+            '<span class="mx-stat-lock"></span>' +
             '<span class="mx-stat-a"></span><span class="mx-stat-b"></span></div><main>' + deckHTML('A') + deckHTML('B') +
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
@@ -665,6 +841,24 @@
         var defer = dialog.querySelector('.mx-defer'), summary = dialog.querySelector('.mx-summary');
         var diagnostics = dialog.querySelector('.mx-diagnostics'), observer;
         var retry = dialog.querySelector('.mx-recover'), title = dialog.querySelector('header b');
+        var klRetry = dialog.querySelector('.mx-keylock-retry'), klState = dialog.querySelector('.mx-keylock-state');
+        var klDetails = dialog.querySelector('.mx-keylock-details'), klMonitor = dialog.querySelector('.mx-stat-lock');
+        var support = keyLockSupport(ctx, function () {
+            decks.forEach(function (d) { d.engineStatus(); });
+            lockStatus();
+        }, function () { return !decks.some(function (d) { return d.running(); }); });
+        function lockStatus() {
+            if (closed) { return; }
+            var playing = decks.some(function (d) { return d.running(); });
+            var label = 'Key Lock: ' + support.state + (support.runtime ? ' · processor error' : '');
+            var detail = support.details();
+            if ((!support.ready || support.runtime) && playing) { detail += ' · Pause both decks to retry'; }
+            if (klState.textContent !== label) { klState.textContent = label; }
+            if (klDetails.textContent !== detail) { klDetails.textContent = detail; }
+            if (klMonitor.textContent !== label) { klMonitor.textContent = label; }
+            klRetry.disabled = !support.canRetry();
+        }
+        klRetry.onclick = function () { support.initialize(); };
         var clockGuard = pcmClock(ctx, function (show) {
             if (retry.hidden === show) { retry.hidden = !show; title.hidden = show; }
         });
@@ -689,6 +883,7 @@
             diagnostics.hidden = !stats.checked;
             if (!summary.textContent || !stats.checked) { summary.textContent = 'Mix · — fps'; }
             decks.forEach(function (d) { d.report(); });
+            lockStatus();
         }
         stats.onchange = monitor;
         limit.onchange = function () { clockLoop.select(limit.value); monitor(); };
@@ -767,7 +962,8 @@
                 var pcm = audio.mode === 'pcm';
                 lock.disabled = !audio.lockSupported || (pcm && running());
                 lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
-                var hint = !audio.lockSupported ? 'Key lock unavailable' :
+                var hint = !audio.lockSupported ? (support.state === 'Initializing' ? 'Key lock initializing' :
+                    'Key lock unavailable') :
                     (running() ? 'Pause to change Key lock' : 'Key lock ' + (pcmLock ? 'ON' : 'OFF'));
                 get('dj-engine-now').textContent = pcm ? 'PCM ' + audio.pcmInfo + ' · ' + hint :
                     audio.mode === 'local' ? 'Preloaded' : 'Stream';
@@ -998,6 +1194,9 @@
                 }
                 try {
                     if (audio.mode === 'pcm') {
+                        // Initialization may have finished after a paused pitch
+                        // edit. Reconcile the selected lock before launch.
+                        if (audio.paused) { rate(); }
                         // Schedule on the gesture, but gate visual prediction on real clock movement.
                         clockGuard.start(performance.now());
                         audio.play().catch(fail);
@@ -1073,14 +1272,14 @@
                 wanted = false; probe.interrupt();
                 painter.waiting = waiting = false;
                 if (!pcmActive()) { clockGuard.reset(); }
-                render(); resumeScans();
+                render(); lockStatus(); resumeScans();
                 if (!decks.some(function (d) { return d.running(); })) {
                     clockLoop.stop(); monitor();
                 }
             };
             audio.ondurationchange = function () { render(); flags(); analyse(false); };
             audio.onplay = function () {
-                if (!closed) { wanted = true; probe.interrupt(); render(); clockLoop.wake(); }
+                if (!closed) { wanted = true; probe.interrupt(); render(); lockStatus(); clockLoop.wake(); }
             };
             audio.onseeking = function () { probe.interrupt(); position(); };
             audio.onwaiting = function () {
@@ -1190,20 +1389,17 @@
                     stop(); audio.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
-        // One module per context. Missing HTTPS, CSP or an old server must
-        // leave the original direct PCM path usable.
-        if (ctx.audioWorklet && window.AudioWorkletNode) {
-            ctx.audioWorklet.addModule('player/dj-keylock.js?v=028').then(function () {
-                if (closed) { return; }
-                support.ready = true;
-                decks.forEach(function (d) { d.engineStatus(); });
-            }, function () { /* the deck label reports unavailability */ });
-        }
+        // Opening DJ is a user gesture. Start the optional module here; if
+        // initialization fails, unlocked PCM remains available immediately.
+        support.initialize();
         var probeTick = 0, probeTimer = setInterval(function () {
             if (closed || document.hidden) { return; }
             if (pcmActive()) { clockGuard.sample(performance.now()); }
             decks.forEach(function (d) { d.samplePlayback(); });
-            if (++probeTick % 5 === 0 && stats.checked) { decks.forEach(function (d) { d.report(); }); }
+            if (++probeTick % 5 === 0) {
+                lockStatus();
+                if (stats.checked) { decks.forEach(function (d) { d.report(); }); }
+            }
         }, 200);
         cross.oninput = volume.oninput = mix;
         mix();
@@ -1241,7 +1437,7 @@
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('blur', releaseAll);
         function cleanup() {
-            closed = true;
+            closed = true; support.close();
             clearInterval(probeTimer); clockGuard.close();
             clockLoop.stop();
             if (observer) { observer.disconnect(); }

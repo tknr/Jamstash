@@ -62,6 +62,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         self.remaining = None
+        if (self.path.split('?', 1)[0].endswith('/player/dj-keylock.js')
+                and getattr(self.server, 'fail_keylock', False)):
+            self.send_response(503)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return None
         path = Path(self.translate_path(self.path))
         if path.suffix not in ('.mp3', '.wav') or not path.is_file():
             return super().send_head()
@@ -124,7 +132,7 @@ def make_track(tmp, i, original):
     return dict(name=f'Track {i}',artist='Fixture',url=name,id=i,duration=seconds,bpm=[164.72,173.36][i])
 
 
-def smoke(page, tracks, actual):
+def smoke(page, tracks, actual, server):
     # Use cached synthetic peaks so the test isolates playback instead of scanning.
     page.evaluate('''async tracks=>{
         const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('jamstash-dj',1);
@@ -136,6 +144,7 @@ def smoke(page, tracks, actual):
                     JSON.stringify([u.origin,u.pathname,'fixture',song.id]));}
             tx.oncomplete=resolve;tx.onerror=reject;});db.close();
     }''', tracks)
+    server.fail_keylock = True
     page.locator('#open').click()
     assert page.evaluate("player.djActive && command==='pause'")
     page.locator('.mx-mode').click()
@@ -147,6 +156,37 @@ def smoke(page, tracks, actual):
         page.wait_for_function('''i=>{const d=document.querySelectorAll('#jam-dj section')[i];
             return !d.querySelector('.play').disabled && d.querySelector('.dj-info').textContent.includes('Detected');}''',
             arg=0 if deck==a else 1,timeout=120000)
+    # Real HTTP failure on the Worklet module, followed by an idle retry.
+    # Do not fake addModule; exercise the browser's actual Worklet loader.
+    page.wait_for_function("document.querySelector('.mx-keylock-state').textContent.includes('Failed')", timeout=20000)
+    details=page.locator('.mx-keylock-details').inner_text()
+    assert 'Secure Context: Yes' in details and 'HTTP 503' in details, details
+    load(a,'pcm')
+    assert a.locator('.lock').is_disabled()
+    if actual:
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
+    a.locator('.play').click()
+    page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001', timeout=30000)
+    retry_lock=page.locator('.mx-keylock-retry')
+    assert retry_lock.is_disabled()
+    before=page.evaluate('nodes.map(n=>[n.starts,n.stops])')
+    # Even invoking the handler directly while playing must not retry.
+    retry_lock.evaluate('el=>el.onclick()')
+    assert before==page.evaluate('nodes.map(n=>[n.starts,n.stops])')
+    assert 'Attempts: 1/4' in page.locator('.mx-keylock-details').inner_text()
+    a.locator('.play').click()
+    assert page.evaluate('nodes[0].stops===1')
+    server.fail_keylock = False
+    retry_lock.click()
+    page.wait_for_function("document.querySelector('.mx-keylock-state').textContent.includes('Ready')", timeout=20000)
+    assert not a.locator('.lock').is_disabled()
+    a.locator('.lock').check()
+    a.locator('.play').click()
+    page.wait_for_function('nodes.length===2 && nodes[1].starts===1 && gains[1].peak()>0.001', timeout=30000)
+    a.locator('.play').click()
+    assert page.evaluate('nodes[1].stops===1')
+    page.evaluate('nodes.length=0')
+    print('Key Lock HTTP 503, unlocked PCM, active playback retry guard and idle retry passed',flush=True)
     load(a,'stream'); load(b,'local')
     page.wait_for_function('audios.every(a=>a.readyState>=1)',timeout=30000)
     assert page.evaluate("audios[1].src.startsWith('blob:')")
@@ -311,11 +351,12 @@ def main():
             errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(f'http://127.0.0.1:{server.server_port}/')
             try:
-                smoke(page,tracks,bool(args.track_a));assert not errors,errors
+                smoke(page,tracks,bool(args.track_a),server);assert not errors,errors
                 print('DJ engine smoke PASS',flush=True)
             except Exception:
                 print('Browser errors:',errors,flush=True)
                 print('Status:',page.locator('.dj-deck-status').all_text_contents(),flush=True)
+                print('Key Lock:',page.locator('.mx-keylock-details').all_text_contents(),flush=True)
                 raise
             finally:
                 browser.close()

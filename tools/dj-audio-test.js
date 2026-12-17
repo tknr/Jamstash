@@ -29,7 +29,7 @@ class OfflineAudioContext {
 }
 const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnect(){}}),
     createBufferSource() {
-        const node = {starts:[], stops:0, values:[], connect(){}, disconnect(){},
+        const node = {starts:[], stops:0, values:[], targets:[], connect(target){this.targets.push(target);}, disconnect(){},
             start(...a){this.starts.push(a);}, stop(){this.stops++;}};
         node.playbackRate = {setValueAtTime:(...a)=>node.values.push(a)};
         nodes.push(node); return node;
@@ -118,6 +118,36 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     c.destroy(); unlock(); decodeGate=null; await tick();
     await load(d,'track-d','pcm'); d.destroy(); await tick(); assert.equal(urls.size,0);
     assert.equal(env.pcmUsed,0);
+    // Worklet construction / runtime failure must bypass only the failed deck
+    // without losing PCM, replacing the other source, or changing shared clock.
+    const keyErrors=[], processors=[], gainA={}, gainB={};
+    let failCreate=true;
+    env.window={AudioWorkletNode: class {
+        constructor(ctx,name) {
+            assert.equal(name,'jamstash-keylock-029');
+            if(failCreate) throw Error('Worklet constructor failed');
+            this.port={postMessage(){}};
+            this.parameters=new Map([['speed',{setValueAtTime(){}}]]);
+            processors.push(this);
+        }
+        connect(){} disconnect(){}
+    }};
+    const support={ready:true,reportError(err){keyErrors.push(err.message);}};
+    const unlocked=env.deckAudio(ctx,gainA,support), locked=env.deckAudio(ctx,gainB,support);
+    await load(unlocked,'track-a','pcm'); await load(locked,'track-b','pcm');
+    await unlocked.play(); const peer=nodes.at(-1);
+    locked.setRate(1.02,true); await locked.play(); const badNode=nodes.at(-1);
+    assert.equal(badNode.targets.at(-1),gainB);
+    assert.equal(keyErrors.length,1); assert.equal(peer.stops,0);
+    locked.pause(); failCreate=false;
+    locked.setRate(1.02,true); await locked.play(); const liveNode=nodes.at(-1);
+    assert.equal(liveNode.targets.at(-1),processors[0]);
+    processors[0].onprocessorerror();
+    assert.equal(liveNode.targets.at(-1),gainB); assert.equal(liveNode.stops,0);
+    assert.equal(peer.stops,0); assert.equal(keyErrors.length,2);
+    ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>0);
+    unlocked.destroy(); locked.destroy(); assert.equal(env.pcmUsed,0);
+    console.log('Key Lock construction and runtime fallback preserve both PCM clocks and peer source');
     const probe=env.playbackProbe();
     probe.sample(0,10,true); probe.sample(200,10,true); probe.sample(400,10,true); probe.sample(600,10,true);
     assert.equal(probe.summary(),'stall 1/600ms');

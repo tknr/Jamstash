@@ -269,3 +269,12 @@
 #jam-dj .dj-engine-now { color: #aebed0; white-space: nowrap; }
 #jam-dj .mx-diagnostics { flex-wrap: wrap; }
 #jam-dj .mx-stat-a, #jam-dj .mx-stat-b { white-space: normal; }
+
+/* Key Lock diagnostics and retry live in Controls, not the transport grid. */
+#jam-dj.mx-open .mx-keylock-panel { display: none; }
+#jam-dj .mx-keylock-panel { background: #1b2531; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+#jam-dj .mx-keylock-panel .mx-keylock-retry { flex: none; font-size: 14px; }
+#jam-dj .mx-keylock-retry:disabled { opacity: .45; cursor: default; }
+#jam-dj .mx-keylock-details { flex-basis: 100%; color: #aebed0; overflow-wrap: anywhere; }
+#jam-dj .mx-keylock-state { flex: 1; }
+#jam-dj .mx-stat-lock { color: #bdc9dc; }

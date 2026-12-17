@@ -3,9 +3,18 @@
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const code = fs.readFileSync(require.resolve('../app/player/dj-keylock.js'), 'utf8');
 for (const sampleRate of [44100,48000]) {
-    let Lock;
-    vm.runInNewContext(code, {sampleRate,Math,AudioWorkletProcessor:class {constructor(){this.port={};}},
-        registerProcessor(name, cls){Lock=cls;}});
+    let Lock, registrations = 0;
+    const context = vm.createContext({sampleRate,Math,AudioWorkletProcessor:class {constructor(){this.port={};}},
+        registerProcessor(name, cls){assert.equal(name,'jamstash-keylock-029');Lock=cls;registrations++;}});
+    // Wrapping in blocks simulates independent module lexical scopes in one
+    // WorkletGlobalScope, including a late completion after Retry.
+    vm.runInContext('{' + code + '}', context);
+    vm.runInContext('{' + code + '}', context);
+    assert.equal(registrations,1);
+    const probe = new Lock({processorOptions:{probe:true}});
+    assert.equal(probe.live,false);
+    assert.equal(probe.left,undefined);
+    assert.equal(probe.process([],[],{}),false);
     for (const speed of [0.82,0.92,0.98,1,1.02,1.0525,1.16,1.18]) {
         const processor=new Lock(), x=new Float32Array(128), y=new Float32Array(128);
         const out=[new Float32Array(128),new Float32Array(128)];
