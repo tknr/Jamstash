@@ -106,3 +106,46 @@ audio.seeking = false;
 smooth.checked = false; scroll.size(750, 140); scroll(marks, 8, true);
 assert.equal(canvas.width, 750); assert(!active);
 console.log('Smooth scroll, 400 ms gap, drift, refill, waiting, pause, seek and fallback passed');
+
+// Model Safari reporting running while its shared audio clock is frozen.
+let timeout, retry = false, resumes = 0, cycles = 0, primes = 0, pendingSuspend;
+env.setTimeout = fn => { timeout = fn; return 1; };
+env.clearTimeout = () => { timeout = null; };
+const ctx = {
+    state:'running', currentTime:10, sampleRate:48000,
+    resume(){ resumes++; return Promise.resolve(); },
+    suspend(){ cycles++; return {then(fn){pendingSuspend=fn;}}; },
+    createBuffer(){return {};},
+    createBufferSource(){return {start(){primes++;},connect(){},disconnect(){}};}
+};
+const guard = env.pcmClock(ctx, show => { retry=show; });
+audio.mode='pcm'; smooth.checked=true;
+const guarded=env.scopePainter(host,1,audio,smooth,guard);
+guarded.size(750,140);
+guard.start(0); guard.start(20);
+assert.equal(primes,1);
+guarded(marks,8,true); assert(!active);
+for(const t of [200,400,600]) guard.sample(t);
+assert.equal(cycles,0);
+guard.sample(800); assert.equal(cycles,1);
+guard.sample(1000); assert(!retry);
+pendingSuspend(); assert.equal(resumes,3);
+guard.sample(1200); assert(retry);
+guard.sample(2000); assert.equal(cycles,1);
+guard.recover(2100); assert.equal(cycles,2);
+timeout(); assert.equal(resumes,4);
+const late=pendingSuspend;
+guard.sample(2200); guard.recover(2201); late();
+assert.equal(resumes,4); // a late completion must not finish the newer cycle
+pendingSuspend(); assert.equal(resumes,5);
+ctx.currentTime+=0.3; guard.sample(2300);
+guarded(marks,8); assert(active); assert(!retry);
+ctx.currentTime+=3; guard.sample(5300); assert.equal(cycles,3);
+guard.sample(5500); guarded(marks,8); assert(!active);
+guard.reset(); guard.start(10000); guard.sample(12000);
+assert.equal(cycles,3); // a single long JS gap cannot trigger recovery
+ctx.state='interrupted';
+for(const t of [12200,12400,12600]) guard.sample(t);
+assert.equal(cycles,3); assert.equal(resumes,7);
+guard.close(); guard.sample(15000); assert(!retry);
+console.log('PCM clock warm-up, frozen motion, bounded retry, progress and interruptions passed');

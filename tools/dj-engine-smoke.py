@@ -42,9 +42,9 @@ AudioContext.prototype.createGain=function(){
     g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max(...a.map(Math.abs));};return g;
 };
 AudioContext.prototype.createBufferSource=function(){
-    var n=realSource.call(this),rec={node:n,starts:0,stops:0};nodes.push(rec);
+    var n=realSource.call(this),rec={node:n,starts:0,stops:0};
     var start=n.start.bind(n),stop=n.stop.bind(n);
-    n.start=(...args)=>{rec.starts++;return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
+    n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
     return n;
 };
 </script><script src="dj-analysis.js"></script><script src="dj.js"></script>'''
@@ -207,12 +207,31 @@ def smoke(page, tracks, actual):
     if actual:
         a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
         b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+    # Freeze only the clock exposed to JS. The real WebKit audio graph still runs.
+    page.evaluate('''()=>{
+        const ctx=contexts[0], frozen=ctx.currentTime, suspend=ctx.suspend.bind(ctx);
+        window.cycles=0;
+        ctx.suspend=()=>{cycles++;return suspend()};
+        Object.defineProperty(ctx,'currentTime',{configurable:true,get:()=>frozen});
+    }''')
     a.locator('.play').click(); b.locator('.play').click()
     page.wait_for_function('nodes.length===5 && gains[1].peak()>0.001 && gains[2].peak()>0.001')
     page.locator('.mx-mode').click()
     page.wait_for_function("['a','b'].every(s=>document.querySelector('.mx-stat-'+s).textContent.includes('pcm'))")
     def clocks():
         return [secs(page.locator(f'.mx-{side} .mx-clock').inner_text()) for side in 'AB']
+    retry=page.locator('.mx-recover')
+    retry.wait_for(state='visible')
+    assert page.evaluate('cycles===1')
+    stalled=clocks()
+    page.wait_for_timeout(500)
+    assert stalled==clocks()
+    retry.click()
+    page.wait_for_function('cycles===2')
+    page.evaluate('delete contexts[0].currentTime')
+    retry.wait_for(state='hidden')
+    page.wait_for_function("contexts[0].state==='running' && !document.querySelector('.mx-summary').textContent.includes('held')")
+    print('Simulated frozen clock: auto cycle, manual retry and recovery passed',flush=True)
     start=clocks()
     for side in 'AB':
         hold(side,'plus',500); hold(side,'minus',500)
@@ -220,6 +239,7 @@ def smoke(page, tracks, actual):
     assert page.evaluate('nodes.length===5 && nodes.slice(-2).every(r=>r.starts===1 && !r.stops && r.node.buffer.sampleRate===24000)')
     page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
     size=page.evaluate('nodes.slice(-2).reduce((n,r)=>n+r.node.buffer.length*r.node.buffer.numberOfChannels*4,0)')
+    assert page.evaluate('cycles===2')
     assert size<=192*1048576
     print(f'Dual PCM: {size/1048576:.2f} MiB, both clocks and Bend passed',flush=True)
     page.locator('.mx-mode').click()

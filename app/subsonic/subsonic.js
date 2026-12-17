@@ -29,6 +29,7 @@ angular.module('jamstash.subsonic.controller', [
     'breadcrumbs',
     'SelectedSongs',
     'playlistExporter',
+    'playlistAudio',
     function (
         $scope,
         $rootScope,
@@ -44,7 +45,8 @@ angular.module('jamstash.subsonic.controller', [
         persistence,
         breadcrumbs,
         SelectedSongs,
-        playlistExporter
+        playlistExporter,
+        playlistAudio
     ) {
         'use strict';
 
@@ -572,9 +574,9 @@ angular.module('jamstash.subsonic.controller', [
             $scope.playlistExport.playlist = null;
         };
         $scope.$watch('selectedPlaylist', function (id, previous) {
-            if (id !== previous) { $scope.closePlaylistExport(); }
+            if (id !== previous) { $scope.closePlaylistExport(); $scope.closePlaylistAudio(); }
         });
-        $scope.$on('$destroy', function () { exportRequest++; });
+        $scope.$on('$destroy', function () { exportRequest++; $scope.closePlaylistAudio(); });
         $scope.exportPlaylist = function () {
             if ($scope.selectedPlaylist == null) {
                 notifications.updateMessage('Please select a playlist to export.');
@@ -620,12 +622,21 @@ angular.module('jamstash.subsonic.controller', [
         };
         $scope.canSharePlaylist = !!($window.navigator.share && $window.File);
 
+        $scope.closePlaylistAudio = function () {
+            if ($scope.audioDownload) { $scope.audioDownload.close(); $scope.audioDownload = null; }
+        };
         $scope.downloadPlaylist = function () {
-            if (!$scope.selectedPlaylist) {
+            if ($scope.selectedPlaylist == null || $scope.selectedPlaylist === '') {
                 notifications.updateMessage('Please select a playlist to download.');
                 return;
             }
-            window.open(globals.settings.Server + '/download.view?playlist=' + $scope.selectedPlaylist, '_blank');
+            if (!$window.fetch || !$window.AbortController || !$window.TextEncoder) {
+                notifications.updateMessage('Audio downloads require a modern browser.', true);
+                return;
+            }
+            $scope.closePlaylistAudio();
+            $scope.audioDownload = playlistAudio(globals.BaseURL(), globals.BaseJSONParams(),
+                $scope.selectedPlaylist, function () { $scope.$evalAsync(angular.noop); });
         };
 
         $scope.newPlaylist = function () {

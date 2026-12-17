@@ -382,7 +382,7 @@
 
     // Cache in source-time coordinates. Changes to pitch and zoom only
     // change the destination rectangle, never the envelope or audio clock.
-    function scopePainter(host, index, audio, smooth) {
+    function scopePainter(host, index, audio, smooth, clock) {
         var canvas = host.querySelector('canvas'), pen = canvas.getContext('2d');
         var note = host.querySelector('.mx-note'), samples, last, rate, zoom;
         var size = 512, tiles = [], height = 164;
@@ -424,7 +424,8 @@
             // Prepaint another half-window. Let the browser move the layer
             // between audio-clock checks, including short main-thread gaps.
             var moving = !!(wide && samples && !audio.paused && !audio.ended &&
-                !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting);
+                !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting &&
+                !(clock && audio.mode === 'pcm' && clock.held()));
             if (!forced && zoom === span && rate === audio.playbackRate) {
                 if (moving && motion) {
                     var elapsed = (now - last) / rate;
@@ -532,10 +533,88 @@
         }};
     }
 
+    // One clock per mixer. A source can be scheduled and state can read
+    // "running" even while the audio hardware clock is stationary.
+    function pcmClock(ctx, notify) {
+        var last, since, samples, tried, busy = false, held = false, attempts = 0;
+        var closed = false, timer, primed = false, warm;
+        function silence() {
+            if (warm) { warm.disconnect(); warm = null; }
+        }
+        function resume() {
+            if (closed || ctx.state === 'closed') { return; }
+            // iOS may leave resume pending until the next gesture. Verify
+            // progress independently, never treat promise resolution as audio.
+            try { ctx.resume().catch(function () {}); } catch (_) { /* retry on tap */ }
+        }
+        function prime() {
+            if (primed) { return; }
+            primed = true;
+            try {
+                warm = ctx.createBufferSource();
+                warm.buffer = ctx.createBuffer(1, 128, ctx.sampleRate);
+                warm.connect(ctx.destination);
+                warm.onended = silence;
+                warm.start();
+            } catch (_) { silence(); }
+        }
+        function reset() {
+            last = null; held = false; tried = false; samples = 0;
+            notify(false);
+        }
+        function check(t) {
+            last = ctx.currentTime; since = t; samples = 0; held = true;
+        }
+        function recover(t) {
+            if (closed || busy || last == null || ctx.state === 'closed') { return; }
+            if (ctx.currentTime !== last) { sample(t); return; }
+            var cycle = ++attempts;
+            tried = true; busy = true;
+            notify(false);
+            function restart() {
+                if (!busy || closed || cycle !== attempts) { return; }
+                clearTimeout(timer); busy = false;
+                resume();
+            }
+            if (ctx.state !== 'running') { restart(); return; }
+            // Bound even a hung suspend. Do not replace the context, buffers
+            // or scheduled sources. Both decks keep their existing anchors.
+            timer = setTimeout(restart, 700);
+            try { ctx.suspend().then(restart, restart); } catch (_) { restart(); }
+        }
+        function sample(t) {
+            if (closed) { return; }
+            if (last == null) { check(t); return; }
+            if (ctx.currentTime !== last) {
+                if (held) { notify(false); }
+                check(t); held = false; tried = false;
+                return;
+            }
+            samples++;
+            if (t - since >= 150) { held = true; }
+            if (samples < 4 || t - since < 800 || busy) { return; }
+            if (!tried) { recover(t); }
+            else { notify(true); }
+        }
+        return {
+            start: function (t) {
+                if (last == null) { check(t); }
+                resume(); prime();
+            },
+            sample: sample, reset: reset, recover: recover,
+            held: function () { return held; },
+            summary: function () {
+                return ctx.currentTime.toFixed(2) + 's' + (held ? ' held' : '') + ' · retries ' + attempts;
+            },
+            close: function () { closed = true; clearTimeout(timer); silence(); }
+        };
+    }
+
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.6</b><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.7</b>' +
+            '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
@@ -561,6 +640,14 @@
         var stats = dialog.querySelector('.mx-stats'), limit = dialog.querySelector('.mx-limit');
         var defer = dialog.querySelector('.mx-defer'), summary = dialog.querySelector('.mx-summary');
         var diagnostics = dialog.querySelector('.mx-diagnostics'), observer;
+        var retry = dialog.querySelector('.mx-recover'), title = dialog.querySelector('header b');
+        var clockGuard = pcmClock(ctx, function (show) {
+            if (retry.hidden === show) { retry.hidden = !show; title.hidden = show; }
+        });
+        function pcmActive() { return decks.some(function (d) { return d.pcmRunning(); }); }
+        retry.onclick = function () {
+            if (pcmActive() && !document.hidden) { clockGuard.recover(performance.now()); }
+        };
         var clockLoop = frameClock(function () {
             if (!active) { return false; }
             var playing = false;
@@ -571,7 +658,7 @@
         }, function (fps, mean, gaps, target, longest) {
             if (!stats.checked || !active) { return; }
             summary.textContent = fps.toFixed(1) + '/' + target + ' fps · JS ' +
-                mean.toFixed(2) + ' ms · >50 ms: ' + gaps + ' · max ' + Math.round(longest) + ' ms' + ' / ctx ' + ctx.state;
+                mean.toFixed(2) + ' ms · >50 ms: ' + gaps + ' · max ' + Math.round(longest) + ' ms' + ' / ctx ' + ctx.state + ' ' + clockGuard.summary();
             decks.forEach(function (d) { d.report(); });
         });
         function monitor() {
@@ -592,6 +679,8 @@
             decks.forEach(function (d) { if (active) { d.resize(); } else { d.measure(); } });
         }
         function visibility() {
+            clockGuard.reset();
+            if (!document.hidden && !closed && pcmActive()) { clockGuard.start(performance.now()); }
             clockLoop.stop();
             decks.forEach(function (d) { d.cancelMotion(); d.resetProbe(); });
             if (document.hidden) { releaseAll(); }
@@ -614,7 +703,7 @@
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
             var field = el.querySelector('fieldset');
             var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
-            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth);
+            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth, clockGuard);
             var remaining = host.querySelector('.mx-left'), elapsed = host.querySelector('.mx-clock');
             var transfers = [];
             function moveTo(destination, names) {
@@ -874,7 +963,13 @@
                     stop();
                     status.textContent = 'Playback failed. Check stream / CORS and tap Play.';
                 }
-                try { Promise.all([ctx.resume(), audio.play()]).catch(fail); } catch (_) { fail(); }
+                try {
+                    if (audio.mode === 'pcm') {
+                        // Schedule on the gesture, but gate visual prediction on real clock movement.
+                        clockGuard.start(performance.now());
+                        audio.play().catch(fail);
+                    } else { Promise.all([ctx.resume(), audio.play()]).catch(fail); }
+                } catch (_) { fail(); }
             }
             function jump(t) {
                 try {
@@ -945,6 +1040,7 @@
                 if (wanted && !audio.ended && audio.paused) { unexpected++; }
                 wanted = false; probe.interrupt();
                 painter.waiting = waiting = false;
+                if (!pcmActive()) { clockGuard.reset(); }
                 render(); resumeScans();
                 if (!decks.some(function (d) { return d.running(); })) {
                     clockLoop.stop(); monitor();
@@ -1035,6 +1131,7 @@
             }
             render(); rate();
             return {layout: layout, cancelMotion: painter.cancel, running: running, report: report, position: position,
+                pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
                 scanning: function () { return !!cancelScan; },
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
@@ -1058,6 +1155,7 @@
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
         var probeTick = 0, probeTimer = setInterval(function () {
             if (closed || document.hidden) { return; }
+            if (pcmActive()) { clockGuard.sample(performance.now()); }
             decks.forEach(function (d) { d.samplePlayback(); });
             if (++probeTick % 5 === 0 && stats.checked) { decks.forEach(function (d) { d.report(); }); }
         }, 200);
@@ -1098,7 +1196,7 @@
         window.addEventListener('blur', releaseAll);
         function cleanup() {
             closed = true;
-            clearInterval(probeTimer);
+            clearInterval(probeTimer); clockGuard.close();
             clockLoop.stop();
             if (observer) { observer.disconnect(); }
             window.removeEventListener('resize', resize);

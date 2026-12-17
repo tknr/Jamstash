@@ -16,7 +16,7 @@
             <div class="floatleft" ng-show="selectedPlaylist !== null">
                 <label>Playlist Actions</label>
 		        <a href="" class="button" id="action_ExportPlaylist" title="Export Selected Playlist" ng-click="exportPlaylist()">Export</a>
-		        <a href="" class="button" id="action_DownloadPlaylist" title="Download audio (Airsonic Web UI)" ng-click="downloadPlaylist()">Download audio</a>
+		        <a href="" class="button" id="action_DownloadPlaylist" title="Download original audio as ZIP via REST API" ng-click="downloadPlaylist()">Download audio</a>
                 <a href="" class="button" id="action_DeletePlaylist" title="Delete Selected Playlist" ng-click="deletePlaylist()">Delete</a>
                 <a href="" class="button" id="action_SavePlaylist" title="Save Playlist" ng-click="savePlaylist()">Save</a>
                 <a href="" class="button" id="action_RemoveSongs" title="Remove selected song(s) from playlist" ng-click="songsRemoveSelected()">Remove Song(s)</a>
@@ -32,6 +32,23 @@
             </div>
             <a href="" class="button" id="action_NewPlaylist" title="New Playlist" ng-click="newPlaylist()">+</a>
         </div>
+        </div>
+        <div class="export-overlay" ng-if="audioDownload">
+            <section class="export-dialog" role="dialog" aria-modal="true" aria-label="Download audio">
+                <div class="export-heading">
+                    <h2>Download audio</h2>
+                    <button type="button" ng-click="closePlaylistAudio()">{{audioDownload.busy ? 'Cancel' : 'Close'}}</button>
+                </div>
+                <p class="export-hint" role="status">{{audioDownload.message}}</p>
+                <p class="export-error" ng-if="audioDownload.error" role="alert">{{audioDownload.error}}</p>
+                <p class="export-hint" ng-if="audioDownload.more && audioDownload.zip">Save this ZIP before preparing the next one.</p>
+                <button type="button" ng-if="audioDownload.canRetry" ng-click="audioDownload.retry()">Retry this ZIP</button>
+                <div class="export-actions" ng-if="audioDownload.zip">
+                    <button type="button" ng-click="audioDownload.save()">Save ZIP</button>
+                    <button type="button" ng-if="audioDownload.more" ng-disabled="!audioDownload.saved"
+                            ng-click="audioDownload.next()">Prepare next ZIP</button>
+                </div>
+            </section>
         </div>
         <div class="export-overlay" ng-if="playlistExport.open">
             <section class="export-dialog" role="dialog" aria-modal="true" aria-label="Export playlist">
