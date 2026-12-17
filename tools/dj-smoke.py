@@ -99,7 +99,14 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert b.locator('.bpm').input_value() == '120'
     b.locator('.sync').click()
     assert page.evaluate("audios[1].playbackRate===1.05")
+    page.locator('.mx-stats').check()
+    page.locator('.mx-limit').select_option(label='30')
     page.click('.mx-mode')
+    page.wait_for_function("document.querySelector('.mx-summary').textContent.includes('/30 fps')")
+    assert page.locator('.mx-diagnostics').is_visible()
+    assert 'wait' in page.locator('.mx-stat-a').inner_text()
+    assert page.locator('.mx-A .mx-scope canvas').evaluate(
+        "c=>c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0)")
     check_mix_bounds()
     page.locator('.mx-B .plus').hover()
     page.mouse.down()

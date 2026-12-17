@@ -239,3 +239,25 @@
     #jam-dj .mx-dial .percent { font-size: 11px; }
     #jam-dj .mx-play button { flex-basis: 40px; height: 40px; }
 }
+
+/* Keep instrumentation out of the transport grid, even in landscape. */
+#jam-dj.mx-open .mx-options { display: none; }
+#jam-dj .mx-options { font-size: 14px; margin: 6px 0 10px; }
+#jam-dj .mx-diagnostics {
+    background: #080e18ee; font: 12px/1.4 system-ui,sans-serif;
+    font-variant-numeric: tabular-nums; padding: 3px 6px; pointer-events: none;
+    border-radius: 4px; gap: 0 10px;
+}
+#jam-dj.mx-open .mx-diagnostics {
+    position: absolute; z-index: 3; top: 50%; left: 50%;
+    transform: translate(-50%,-50%); width: min(94%,530px); margin: 0;
+}
+#jam-dj .mx-stat-a { color: #6fe3ec; }
+#jam-dj .mx-stat-b { color: #ffba70; }
+#jam-dj .mx-track .titleLine { flex: 1 1 0; min-width: 0; }
+#jam-dj .mx-track .mx-left { flex: none; }
+@media (max-width: 579px) {
+    #jam-dj .mx-dial .tempo::after { content: none; }
+    #jam-dj .mx-dial .tempo { font-size: clamp(15px,4.7vw,20px); }
+    #jam-dj .mx-summary { width: 100%; text-align: center; }
+}
