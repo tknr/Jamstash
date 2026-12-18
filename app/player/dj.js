@@ -1,4 +1,4 @@
-/* DJ 0.2.9 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.10 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -6,6 +6,12 @@
         if (!isFinite(t)) { return '--:--'; }
         return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2) +
             '.' + Math.floor(t * 10 % 10);
+    }
+
+    function seekClock(t) {
+        var ticks = Math.round(Math.max(0, t) * 100);
+        return Math.floor(ticks / 6000) + ':' + ('0' + Math.floor(ticks / 100) % 60).slice(-2) +
+            '.' + ('0' + ticks % 100).slice(-2);
     }
 
     // Pointer capture keeps momentary controls safe on touch screens.
@@ -40,6 +46,73 @@
         };
         button.onblur = function () { if (owner === 'key') { release(); } };
         return release;
+    }
+
+    // Preview on pointer movement, commit once on release. The expanded
+    // scope uses source seconds (visible wall time * current playback rate).
+    function seekGesture(surface, relative, state, preview, commit, clear) {
+        var gesture = null;
+        function clamp(value, seconds) { return Math.max(0, Math.min(seconds, value)); }
+        function cancel() {
+            if (!gesture) { return; }
+            var id = gesture.id;
+            gesture = null;
+            if (surface.hasPointerCapture && surface.hasPointerCapture(id)) {
+                try { surface.releasePointerCapture(id); } catch (_) { /* already released */ }
+            }
+            clear();
+        }
+        function target(g, x, tap) {
+            var f = relative ?
+                (tap ? (x - g.left) / g.width - 0.5 : (g.x - x) / g.width) :
+                (x - g.left) / g.width;
+            return clamp(relative ? g.time + f * g.span * g.rate : f * g.seconds, g.seconds);
+        }
+        surface.onpointerdown = function (e) {
+            var st = state(), rect = surface.getBoundingClientRect();
+            if (!st || gesture || e.button || !rect.width) { return; }
+            try { surface.setPointerCapture(e.pointerId); } catch (_) { return; }
+            gesture = {id: e.pointerId, x: e.clientX, y: e.clientY, left: rect.left,
+                width: rect.width, time: st.time, seconds: st.seconds, span: st.span, rate: st.rate,
+                moved: false};
+            preview(relative ? st.time : target(gesture, e.clientX, false));
+        };
+        surface.onpointermove = function (e) {
+            var g = gesture;
+            if (!g || g.id !== e.pointerId) { return; }
+            var dx = Math.abs(e.clientX - g.x), dy = Math.abs(e.clientY - g.y);
+            // A vertical scroll in Controls must not accidentally seek.
+            if (!g.moved && dy > 8 && dy > dx) { cancel(); return; }
+            if (dx >= 4) { g.moved = true; }
+            if (g.moved) { preview(target(g, e.clientX, false)); }
+        };
+        surface.onpointerup = function (e) {
+            var g = gesture;
+            if (!g || g.id !== e.pointerId) { return; }
+            var dx = Math.abs(e.clientX - g.x), dy = Math.abs(e.clientY - g.y);
+            if (!g.moved && dy > 8 && dy > dx) { cancel(); return; }
+            var value = target(g, e.clientX, !(g.moved || dx >= 4));
+            cancel();
+            if (state()) { commit(value); }
+        };
+        surface.onpointercancel = surface.onlostpointercapture = function (e) {
+            if (gesture && gesture.id === e.pointerId) { cancel(); }
+        };
+        surface.onkeydown = function (e) {
+            var st = state();
+            if (!st) { return; }
+            var value = st.time, step = e.shiftKey ? 1 : 0.1;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { value += step; }
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { value -= step; }
+            else if (e.key === 'Home') { value = 0; }
+            else if (e.key === 'End') { value = st.seconds; }
+            else if (e.key === 'Escape') { cancel(); return; }
+            else { return; }
+            e.preventDefault(); cancel(); commit(clamp(value, st.seconds));
+        };
+        surface.oncontextmenu = function (e) { e.preventDefault(); };
+        surface.onblur = cancel;
+        return cancel;
     }
 
     function cueStore(warn) {
@@ -90,10 +163,10 @@
             '<option value="pcm">PCM 24 kHz (Eco)</option>' +
             '<option value="pcm-hq">PCM 44.1 kHz</option></select></label><small class="dj-engine-now">Stream</small></div>' +
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
-            '<div class="dj-wave" title="Click or tap to seek">' +
+            '<div class="dj-wave" role="slider" tabindex="-1" aria-label="Track position" title="Tap or drag to seek; release to apply">' +
             '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
             '<i class="dj-flag" hidden>C</i><i class="dj-flag" hidden>1</i><i class="dj-flag" hidden>2</i>' +
-            '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i></div>' +
+            '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i><span class="dj-seek-target" hidden></span></div>' +
             '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
             '<button class="dj-use" hidden>Use BPM</button><button class="dj-scan">Scan</button></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
@@ -123,8 +196,8 @@
             '<div class="mx-fader"></div></div>' +
             '<div class="mx-sync"></div><div class="mx-bend"></div>' +
             '<div class="mx-cue"></div><div class="mx-play"></div>' +
-            '<div class="mx-scope"><canvas width="1200" height="164"></canvas>' +
-            '<span class="mx-badge">' + side + '</span><span class="mx-note"></span></div>' +
+            '<div class="mx-scope" role="slider" tabindex="-1" aria-label="Fine seek" title="Drag the waveform to adjust position; release to apply"><canvas width="1200" height="164"></canvas>' +
+            '<span class="mx-badge">' + side + '</span><span class="mx-note"></span><span class="dj-seek-target" hidden></span></div>' +
             '</article>';
     }
 
@@ -330,13 +403,18 @@
     }
 
     function deckAudio(ctx, gain, support) {
-        var processor, useLock = false;
+        var processor, envelope, retired, useLock = false;
+        function disposeLock(node) {
+            if (!node) { return; }
+            node.onprocessorerror = null;
+            try { node.port.postMessage(null); node.port.close(); } catch (_) { /* already failed */ }
+            try { node.disconnect(); } catch (_) { /* already disconnected */ }
+        }
         function disconnectLock() {
-            if (!processor) { return; }
-            processor.onprocessorerror = null;
-            try { processor.port.postMessage(null); } catch (_) { /* processor already failed */ }
-            try { processor.disconnect(); } catch (_) { /* already disconnected */ }
-            processor = null;
+            disposeLock(processor); processor = null;
+        }
+        function clearRetired() {
+            if (retired) { retired(true); }
         }
         var native = new Audio(), media = ctx.createMediaElementSource(native);
         native.crossOrigin = 'anonymous'; native.preload = 'metadata';
@@ -358,17 +436,51 @@
             var now = at == null ? ctx.currentTime : at;
             return buffer ? Math.min(buffer.duration, Math.max(0, offset + (source ? (now - anchor) * speed : 0))) : 0;
         }
-        function detach() {
+        function detach(soft) {
             clearInterval(timer); timer = null;
+            clearRetired();
             if (!source) { return; }
-            var node = source; source = null; node.onended = null;
+            var node = source, oldProcessor = processor, oldEnvelope = envelope;
+            source = processor = envelope = null; node.onended = null;
+            if (oldProcessor) { oldProcessor.onprocessorerror = null; }
+            function dispose() {
+                node.onended = null; node.disconnect();
+                disposeLock(oldProcessor);
+                if (oldEnvelope) { oldEnvelope.disconnect(); }
+            }
+            // At most one retiring voice per deck; no second decoded buffer.
+            if (soft && oldEnvelope && ctx.state === 'running') {
+                var now = ctx.currentTime, end = now + 0.008, timeout;
+                try {
+                    oldEnvelope.gain.cancelScheduledValues(now);
+                    oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now);
+                    oldEnvelope.gain.linearRampToValueAtTime(0, end);
+                    var finish = function (force) {
+                        if (retired !== finish) { return; }
+                        retired = null; clearTimeout(timeout);
+                        if (force) { try { node.stop(); } catch (_) { /* ended */ } }
+                        dispose();
+                    };
+                    retired = finish;
+                    node.onended = function () { finish(false); };
+                    node.stop(end);
+                    // A suspended/interrupted context must not retain a voice.
+                    timeout = setTimeout(function () { finish(true); }, 80);
+                    return;
+                } catch (_) { retired = null; clearTimeout(timeout); node.onended = null; }
+            }
             try { node.stop(); } catch (_) { /* already ended */ }
-            node.disconnect(); disconnectLock();
+            dispose();
         }
-        function launch() {
+        function launch(soft) {
             if (!buffer || offset >= buffer.duration) { return; }
             var node = ctx.createBufferSource();
             node.buffer = buffer;
+            // A private per-voice envelope never rewrites the crossfader,
+            // level or shared master. It also bounds the seek crossfade.
+            try { envelope = new window.GainNode(ctx); }
+            catch (_) { envelope = ctx.createGain(); }
+            envelope.connect(gain);
             if (useLock && api.lockSupported) {
                 try {
                     processor = new window.AudioWorkletNode(ctx, keyLockName, {
@@ -376,26 +488,30 @@
                     });
                     processor.onprocessorerror = function () {
                         if (source !== node) { return; }
-                        node.disconnect(); disconnectLock(); node.connect(gain);
+                        node.disconnect(); disconnectLock(); node.connect(envelope);
                         useLock = false;
                         if (support.reportError) { support.reportError(Error('AudioWorklet processorerror')); }
                         emit('lockerror');
                     };
-                    processor.connect(gain);
+                    processor.connect(envelope);
                 } catch (err) {
                     disconnectLock(); useLock = false;
                     if (support.reportError) { support.reportError(err); }
                     emit('lockerror');
                 }
             }
-            node.connect(processor || gain);
+            node.connect(processor || envelope);
             anchor = ctx.currentTime;
+            if (soft) {
+                envelope.gain.setValueAtTime(0, anchor);
+                envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+            }
             node.playbackRate.setValueAtTime(speed, anchor);
             node.onended = function () {
                 if (source !== node) { return; }
                 offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
             };
-            try { node.start(anchor, offset); } catch (err) { node.disconnect(); disconnectLock(); throw err; }
+            try { node.start(anchor, offset); } catch (err) { node.disconnect(); disconnectLock(); envelope.disconnect(); envelope = null; clearRetired(); throw err; }
             source = node;
             timer = setInterval(function () { emit('timeupdate'); }, 200);
         }
@@ -410,7 +526,7 @@
         };
         api.pause = function () {
             if (mode !== 'pcm') { native.pause(); return; }
-            if (!source) { return; }
+            if (!source) { clearRetired(); return; }
             offset = pcmTime(); detach(); emit('timeupdate'); emit('pause');
         };
         api.setRate = function (value, lock) {
@@ -544,15 +660,21 @@
             return mode === 'pcm' ? {length: buffer ? 1 : 0, start: function () { return 0; },
                 end: function () { return buffer.duration; }} : native.buffered;
         });
-        property('currentTime', function () { return mode === 'pcm' ? pcmTime() : native.currentTime; }, function (value) {
+        api.seekTo = function (value, gentle) {
+            if (!isFinite(value) || loading) { return; }
             if (mode !== 'pcm') { native.currentTime = value; return; }
-            if (!buffer || !isFinite(value)) { return; }
+            if (!buffer) { return; }
             var wasPlaying = !!source;
-            detach(); offset = Math.max(0, Math.min(value, buffer.duration)); ended = offset >= buffer.duration;
+            var target = Math.max(0, Math.min(value, buffer.duration));
+            var soft = !!(gentle && wasPlaying && target < buffer.duration && ctx.state === 'running');
+            detach(soft); offset = target; ended = offset >= buffer.duration;
             emit('seeking');
-            if (wasPlaying && !ended) { launch(); }
+            if (wasPlaying && !ended) { launch(soft); }
             emit('seeked'); emit('timeupdate');
             if (wasPlaying && ended) { emit('ended'); }
+        };
+        property('currentTime', function () { return mode === 'pcm' ? pcmTime() : native.currentTime; }, function (value) {
+            api.seekTo(value, false);
         });
         return api;
     }
@@ -609,8 +731,8 @@
         function cancel() {
             if (motion) { motion.cancel(); motion = null; }
         }
-        function paint(marks, span, forced) {
-            var now = audio.currentTime || 0, data = marks && marks.analysis;
+        function paint(marks, span, forced, target) {
+            var now = target == null ? audio.currentTime || 0 : target, data = marks && marks.analysis;
             var source = data && (data.detail || data.peaks);
             if (source !== samples) {
                 samples = source;
@@ -619,7 +741,7 @@
             }
             // Prepaint another half-window. Let the browser move the layer
             // between audio-clock checks, including short main-thread gaps.
-            var moving = !!(wide && samples && !audio.paused && !audio.ended &&
+            var moving = !!(target == null && wide && samples && !audio.paused && !audio.ended &&
                 !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting &&
                 !(clock && audio.mode === 'pcm' && clock.held()));
             if (!forced && zoom === span && rate === audio.playbackRate) {
@@ -809,7 +931,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.9</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.10</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -977,6 +1099,72 @@
             var info = get('dj-info'), use = get('dj-use'), scan = get('dj-scan');
             var cancelScan, requested = false, edited = false, sourceSeconds;
             var markers = el.querySelectorAll('.dj-flag');
+            var lane = host.querySelector('.mx-scope');
+            var targets = [wave.querySelector('.dj-seek-target'), lane.querySelector('.dj-seek-target')];
+            var seekTarget = null, seekFrame = null, seekOwner = null, rangePointer = null, cancelGestures = [];
+            function seekState() {
+                if (closed || !marks || audio.loading || audio.error || !audio.readyState ||
+                    !isFinite(audio.duration) || !(audio.duration > 0)) { return null; }
+                return {time: audio.currentTime, seconds: audio.duration, span: span, rate: audio.playbackRate};
+            }
+            function syncSeekAccess(now) {
+                var st = seekState();
+                [wave, lane].forEach(function (surface) {
+                    var max = st ? st.seconds.toFixed(2) : '0';
+                    var value = st ? Math.min(st.seconds, Math.max(0, now)).toFixed(2) : '0';
+                    if (surface.tabIndex !== (st ? 0 : -1)) { surface.tabIndex = st ? 0 : -1; }
+                    if (surface.getAttribute('aria-disabled') !== String(!st)) {
+                        surface.setAttribute('aria-disabled', String(!st));
+                    }
+                    if (!surface.hasAttribute('aria-valuemin')) { surface.setAttribute('aria-valuemin', '0'); }
+                    if (surface.getAttribute('aria-valuemax') !== max) { surface.setAttribute('aria-valuemax', max); }
+                    if (surface.getAttribute('aria-valuenow') !== value) {
+                        surface.setAttribute('aria-valuenow', value);
+                        surface.setAttribute('aria-valuetext', clock(Number(value)));
+                    }
+                });
+            }
+            function paintSeek() {
+                seekFrame = null;
+                position();
+                if (seekTarget != null) {
+                    targets.forEach(function (target) {
+                        target.hidden = false; target.textContent = 'Seek ' + seekClock(seekTarget);
+                    });
+                    if (active) {
+                        elapsed.textContent = clock(seekTarget);
+                        remaining.textContent = '−' + clock(Math.max(0, audio.duration - seekTarget));
+                    }
+                    else { get('time').textContent = clock(seekTarget) + ' / ' + clock(audio.duration); }
+                }
+            }
+            function setSeek(value, owner) {
+                if (!isFinite(value) || !seekState()) { return; }
+                if (seekOwner && seekOwner !== owner) { cancelSeek(); }
+                seekOwner = owner; seekTarget = value;
+                if (seekFrame == null) { seekFrame = window.requestAnimationFrame(paintSeek); }
+            }
+            function clearSeek() {
+                if (seekFrame != null) { window.cancelAnimationFrame(seekFrame); seekFrame = null; }
+                var hadPreview = seekTarget != null;
+                seekTarget = seekOwner = null;
+                targets.forEach(function (target) { target.hidden = true; });
+                if (hadPreview && !closed) { position(); updateTime(); }
+            }
+            function cancelSeek() {
+                rangePointer = null;
+                cancelGestures.forEach(function (cancel) { cancel(); });
+                clearSeek();
+            }
+            function commitSeek(value) {
+                cancelSeek();
+                if (seekState()) { jump(value, true); updateTime(); }
+            }
+            [wave, lane].forEach(function (surface, i) {
+                cancelGestures.push(seekGesture(surface, !!i,
+                    function () { return !seekOwner || seekOwner === surface ? seekState() : null; },
+                    function (t) { setSeek(t, surface); }, commitSeek, clearSeek));
+            });
 
             function duration() {
                 return isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sourceSeconds;
@@ -1013,12 +1201,13 @@
                     var h = Math.min(360, Math.round(lane.clientHeight * ratio));
                     painter.size(w, h);
                 }
-                painter(marks, span, true);
+                painter(marks, span, true, seekTarget);
                 position();
             }
             function position() {
-                var fraction = audio.currentTime / duration() || 0;
-                if (active) { painter(marks, span, false); }
+                var now = seekTarget == null ? audio.currentTime : seekTarget;
+                var fraction = now / duration() || 0;
+                if (active) { painter(marks, span, false, seekTarget); }
                 var pixel = Math.round(Math.min(1, fraction) * Math.max(0, needleWidth - 2));
                 if (pixel !== lastPixel) {
                     needle.style.transform = 'translateX(' + pixel + 'px)';
@@ -1116,13 +1305,6 @@
                 bpm.value = marks.analysis.bpm;
                 bpm.onchange();
             };
-            wave.onclick = function (e) {
-                if (!marks || !audio.readyState || !duration()) { return; }
-                var rect = wave.getBoundingClientRect();
-                var fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                jump(fraction * duration()); position();
-            };
-
             function scaleBpm(multiplier) {
                 var value = Math.round(Number(bpm.value) * 100) * multiplier;
                 return value >= 100 && value <= 99900 ? Math.round(value) / 100 : 0;
@@ -1146,7 +1328,8 @@
                 get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
             }
             function updateTime() {
-                var seconds = duration(), now = audio.currentTime;
+                var seconds = duration(), now = seekTarget == null ? audio.currentTime : seekTarget;
+                syncSeekAccess(now);
                 if (active) {
                     elapsed.textContent = clock(now);
                     remaining.textContent = seconds ? '−' + clock(Math.max(0, seconds - now)) : '−:−−';
@@ -1167,7 +1350,7 @@
             }
             function drawMarks() {
                 flags();
-                if (active) { painter(marks, span, true); }
+                if (active) { painter(marks, span, true, seekTarget); }
                 get('mark').textContent = clock(marks.cue);
                 get('clearPad').classList.toggle('lit', clearing);
                 Array.prototype.forEach.call(pads, function (pad, i) {
@@ -1183,8 +1366,9 @@
                 });
                 drawMarks();
             }
-            function stop() { ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
+            function stop() { cancelSeek(); ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
             function start() {
+                cancelSeek();
                 var request = ++attempt;
                 wanted = true; probe.interrupt();
                 function fail() {
@@ -1203,13 +1387,20 @@
                     } else { Promise.all([ctx.resume(), audio.play()]).catch(fail); }
                 } catch (_) { fail(); }
             }
-            function jump(t) {
+            function jump(t, gentle) {
                 try {
-                    if (!audio.readyState || t > audio.duration) { throw new Error(); }
+                    cancelSeek();
+                    if (!seekState() || !isFinite(t)) { throw new Error(); }
+                    t = Math.max(0, Math.min(t, audio.duration));
+                    if (Math.abs(t - audio.currentTime) < 0.001) { return true; }
                     probe.interrupt();
-                    audio.currentTime = t;
+                    if (gentle) { audio.seekTo(t, true); }
+                    else { audio.currentTime = t; }
                     return true;
-                } catch (_) { status.textContent = 'Seek unavailable. Check stream range support.'; return false; }
+                } catch (_) {
+                    if (audio.paused) { wanted = false; render(); }
+                    status.textContent = 'Seek unavailable. Check stream range support.'; return false;
+                }
             }
             get('load').onclick = function () {
                 var song = tracks[list.selectedIndex];
@@ -1224,6 +1415,7 @@
                 if (location.protocol === 'https:' && url.protocol === 'http:') {
                     status.textContent = 'HTTPS stream required.'; return;
                 }
+                cancelSeek();
                 var token = ++serial;
                 abortScan();
                 waits = unexpected = 0; probe.reset(); painter.waiting = waiting = deferred = false;
@@ -1239,7 +1431,7 @@
                 get('titleLine').textContent = list.options[list.selectedIndex].text;
                 status.textContent = 'Loading…';
                 taps = []; clearing = false; pitch.value = 0; bend = 0;
-                marks = null; flags();
+                marks = null; flags(); syncSeekAccess(0);
                 audio.loadTrack(url.href, engineSelect.value, sourceSeconds, function (message) {
                     if (!closed && token === serial) { status.textContent = message; }
                 });
@@ -1261,7 +1453,7 @@
             audio.onloadedmetadata = ready;
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
-                disable(true);
+                cancelSeek(); disable(true); syncSeekAccess(0);
                 status.textContent = audio.problem || 'Stream error. Check format, login and CORS.';
             };
             audio.ontimeupdate = updateTime;
@@ -1269,7 +1461,7 @@
                 if (closed) { return; }
                 if (!audio.paused && !audio.ended) { return; }
                 if (wanted && !audio.ended && audio.paused) { unexpected++; }
-                wanted = false; probe.interrupt();
+                cancelSeek(); wanted = false; probe.interrupt();
                 painter.waiting = waiting = false;
                 if (!pcmActive()) { clockGuard.reset(); }
                 render(); lockStatus(); resumeScans();
@@ -1289,12 +1481,29 @@
             audio.onplaying = audio.onseeked = function () {
                 painter.waiting = waiting = false; status.textContent = ''; position();
             };
-            seek.oninput = function () { jump(Number(seek.value)); };
+            seek.onpointerdown = function (e) {
+                if (e.button || !seekState()) { return; }
+                cancelSeek(); rangePointer = e.pointerId;
+            };
+            seek.oninput = function () { setSeek(Number(seek.value), seek); };
+            function finishRange() {
+                if (seekOwner === seek && seekTarget != null) { commitSeek(seekTarget); }
+            }
+            seek.onchange = function () { if (rangePointer == null) { finishRange(); } };
+            function rangeUp(e) {
+                if (rangePointer !== e.pointerId) { return; }
+                rangePointer = null; finishRange();
+            }
+            function rangeCancel(e) { if (rangePointer === e.pointerId) { cancelSeek(); } }
+            // A native range may release outside its own hit box.
+            window.addEventListener('pointerup', rangeUp);
+            window.addEventListener('pointercancel', rangeCancel);
+            seek.onblur = function () { if (seekOwner === seek || rangePointer != null) { cancelSeek(); } };
             play.onclick = function () {
                 if (preview) { preview = false; render(); }
                 else if (audio.paused) { start(); } else { stop(); }
             };
-            get('set').onclick = function () { if (!audio.readyState) { return; } marks.cue = audio.currentTime; save(); };
+            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = audio.currentTime; save(); };
             releases.push(hold(get('hold'), function () {
                 var paused = audio.paused;
                 stop();
@@ -1303,7 +1512,7 @@
             get('clearPad').onclick = function () { clearing = !clearing; drawMarks(); };
             Array.prototype.forEach.call(pads, function (pad, i) {
                 pad.onclick = function () {
-                    if (!audio.readyState) { return; }
+                    cancelSeek(); if (!seekState()) { return; }
                     if (clearing) { marks.hot[i] = null; clearing = false; save(); }
                     else if (marks.hot[i] == null) { marks.hot[i] = audio.currentTime; save(); }
                     else if (jump(marks.hot[i])) { preview = false; start(); }
@@ -1355,7 +1564,7 @@
             });
             get('level').oninput = mix;
             function layout() {
-                painter.cancel();
+                cancelSeek(); painter.cancel();
                 transfers.forEach(function (transfer) { transfer(active); });
                 rate();
                 get('minus').textContent = active ? '−' : 'Bend −';
@@ -1366,7 +1575,7 @@
                 render();
             }
             render(); rate();
-            return {layout: layout, cancelMotion: painter.cancel, running: running, report: report, position: position,
+            return {layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
                 engineStatus: engineStatus,
@@ -1375,7 +1584,7 @@
                 resumeScan: function () {
                     if (deferred) { deferred = requested = false; analyse(false); }
                 },
-                redraw: function () { painter(marks, span, true); },
+                redraw: function () { cancelSeek(); painter(marks, span, true); },
                 gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
                 update: function (id, data) {
                     if (key !== id || !marks) { return; }
@@ -1385,7 +1594,9 @@
                     drawMarks(); rate();
                 },
                 destroy: function () {
-                    painter.cancel(); ++serial; abortScan();
+                    window.removeEventListener('pointerup', rangeUp);
+                    window.removeEventListener('pointercancel', rangeCancel);
+                    cancelSeek(); painter.cancel(); ++serial; abortScan();
                     stop(); audio.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
@@ -1403,7 +1614,7 @@
         }, 200);
         cross.oninput = volume.oninput = mix;
         mix();
-        function releaseAll() { releases.forEach(function (release) { release(); }); }
+        function releaseAll() { decks.forEach(function (d) { d.cancelSeek(); }); releases.forEach(function (release) { release(); }); }
         function showMix(enabled) {
             releaseAll();
             active = enabled;
@@ -1433,7 +1644,8 @@
             });
             decks.forEach(function (d) { observer.observe(d.lane); observer.observe(d.overview); });
         }
-        window.addEventListener('resize', resize);
+        function windowResize() { decks.forEach(function (d) { d.cancelSeek(); }); resize(); }
+        window.addEventListener('resize', windowResize);
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('blur', releaseAll);
         function cleanup() {
@@ -1441,7 +1653,7 @@
             clearInterval(probeTimer); clockGuard.close();
             clockLoop.stop();
             if (observer) { observer.disconnect(); }
-            window.removeEventListener('resize', resize);
+            window.removeEventListener('resize', windowResize);
             document.removeEventListener('visibilitychange', visibility);
             window.removeEventListener('blur', releaseAll);
             releaseAll();

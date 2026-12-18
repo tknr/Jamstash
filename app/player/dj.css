@@ -278,3 +278,21 @@
 #jam-dj .mx-keylock-details { flex-basis: 100%; color: #aebed0; overflow-wrap: anywhere; }
 #jam-dj .mx-keylock-state { flex: 1; }
 #jam-dj .mx-stat-lock { color: #bdc9dc; }
+
+/* Only waveform surfaces capture horizontal drags. In Controls, vertical
+   scrolling remains native; a pointer cancellation discards the preview. */
+#jam-dj .dj-wave, #jam-dj .mx-scope {
+    touch-action: pan-y;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+#jam-dj .mx-scope { cursor: ew-resize; touch-action: none; }
+#jam-dj.mx-open .dj-wave { touch-action: none; }
+#jam-dj [role=slider][aria-disabled=true] { cursor: default; }
+#jam-dj [role=slider]:focus-visible { outline: 2px solid var(--accent,#6fe3ec); outline-offset: -2px; }
+#jam-dj .dj-seek-target {
+    position: absolute; z-index: 2; right: 4px; bottom: 4px;
+    color: #fff; background: #10151deb; border: 1px solid #53647a;
+    padding: 2px 5px; border-radius: 4px; font-size: 12px;
+    font-variant-numeric: tabular-nums; pointer-events: none;
+}
+#jam-dj .dj-seek-target[hidden] { display: none; }

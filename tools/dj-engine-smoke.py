@@ -120,7 +120,7 @@ def make_track(tmp, i, original):
         seconds = float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration',
                     '-of','default=noprint_wrappers=1:nokey=1',str(original)], text=True).strip())
     else:
-        name, seconds = f'track-{i}.wav', 24
+        name, seconds = f'track-{i}.wav', 40
         pcm = array('h')
         for n in range(44100):
             x = int(9000*math.sin(2*math.pi*(220+i*110)*n/44100))
@@ -164,7 +164,7 @@ def smoke(page, tracks, actual, server):
     load(a,'pcm')
     assert a.locator('.lock').is_disabled()
     if actual:
-        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput();el.onchange()}")
     a.locator('.play').click()
     page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001', timeout=30000)
     retry_lock=page.locator('.mx-keylock-retry')
@@ -191,8 +191,8 @@ def smoke(page, tracks, actual, server):
     page.wait_for_function('audios.every(a=>a.readyState>=1)',timeout=30000)
     assert page.evaluate("audios[1].src.startsWith('blob:')")
     if actual:
-        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
-        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput();el.onchange()}")
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput();el.onchange()}")
     a.locator('.play').click(); b.locator('.play').click()
     page.wait_for_function('!audios[0].paused && !audios[1].paused && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
     b.locator('.sync').click()
@@ -219,7 +219,7 @@ def smoke(page, tracks, actual, server):
     assert not b.locator('.lock').is_checked()
     b.locator('.lock').check()
     if actual:
-        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput();el.onchange()}")
     b.locator('.sync').click(); a.locator('.play').click(); b.locator('.play').click()
     page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
     if not actual:
@@ -248,8 +248,8 @@ def smoke(page, tracks, actual, server):
             .every(n=>{let r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=-1&&r.left>=-1&&r.bottom<=innerHeight+1&&r.right<=innerWidth+1})''')
         assert bounds,(w,h)
     page.locator('.mx-mode').click()
-    b.locator('.seek').evaluate("el=>{el.value=10;el.oninput()}")
-    assert page.evaluate('nodes.length===2 && nodes[0].stops===1 && nodes[1].starts===1')
+    b.locator('.seek').evaluate("el=>{el.value=10;el.oninput();el.onchange()}")
+    assert page.evaluate('nodes.length===2 && nodes[0].stops>=1 && nodes[1].starts===1')
     b.locator('.play').click(); b.locator('.set').click(); b.locator('.hold').hover();page.mouse.down()
     page.wait_for_function('nodes.length===3 && nodes[2].starts===1');page.mouse.up()
     assert page.evaluate('nodes[2].stops===1')
@@ -258,8 +258,8 @@ def smoke(page, tracks, actual, server):
     load(a,'pcm')
     a.locator('.lock').check()
     if actual:
-        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput()}")
-        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput()}")
+        a.locator('.seek').evaluate("el=>{el.value=15;el.oninput();el.onchange()}")
+        b.locator('.seek').evaluate("el=>{el.value=90;el.oninput();el.onchange()}")
     # Freeze only the clock exposed to JS. The real WebKit audio graph still runs.
     page.evaluate('''()=>{
         const ctx=contexts[0], frozen=ctx.currentTime, suspend=ctx.suspend.bind(ctx);
@@ -295,7 +295,60 @@ def smoke(page, tracks, actual, server):
     assert page.evaluate('cycles===2')
     assert size<=192*1048576
     print(f'Dual PCM: {size/1048576:.2f} MiB, both clocks and Bend passed',flush=True)
+    # Playing seek: many moves are previews, then exactly one new voice.
+    # The inactive deck's source and clock must be untouched.
+    def drag_seek(selector, start, end, cancel=False):
+        loc=page.locator(selector)
+        box=loc.bounding_box()
+        x,y=box['x']+box['width']*start,box['y']+box['height']/2
+        peer=page.evaluate('nodes.length')
+        loc.evaluate("el=>el.addEventListener('pointerdown',e=>window.djTestPointerId=e.pointerId,{once:true})")
+        page.mouse.move(x,y);page.mouse.down()
+        page.mouse.move(box['x']+box['width']*end,y,steps=15)
+        page.wait_for_timeout(100)
+        assert page.evaluate('nodes.length')==peer
+        assert loc.locator('.dj-seek-target').is_visible()
+        if cancel:
+            loc.evaluate("el=>el.dispatchEvent(new PointerEvent('pointercancel',{pointerId:window.djTestPointerId,bubbles:true}))")
+        page.mouse.up()
+        if cancel:
+            assert page.evaluate('nodes.length')==peer
+        else:
+            page.wait_for_function('n=>nodes.length===n+1',arg=peer)
+        assert not loc.locator('.dj-seek-target').is_visible()
+    peer=page.evaluate('nodes.length-1')
+    peer_time=clocks()[1]
+    count=page.evaluate('nodes.length')
+    drag_seek('.mx-A .dj-wave',0.4,0.25)
+    assert page.evaluate('n=>nodes[n].stops===0',peer)
+    assert page.evaluate('nodes.length')==count+1
+    assert abs(clocks()[0]-tracks[0]['duration']*.25)<2.0
+    assert clocks()[1]>=peer_time
+    drag_seek('.mx-A .mx-scope',0.5,0.7)
+    drag_seek('.mx-A .dj-wave',0.3,0.5,cancel=True)
+    assert page.evaluate('n=>nodes[n].stops===0',peer)
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    if not actual:
+        page.wait_for_timeout(300)
+        assert abs(page.evaluate('gains[1].hz()')-220)<4
     page.locator('.mx-mode').click()
+    assert a.locator('.lock').is_checked() and b.locator('.lock').is_checked()
+    # Range input previews without relaunch; change commits once.
+    count=page.evaluate('nodes.length')
+    a.locator('.seek').evaluate("el=>{for(let t=5;t<8;t+=0.1){el.value=t;el.oninput()}}")
+    assert page.evaluate('nodes.length')==count
+    a.locator('.seek').evaluate("el=>el.onchange()")
+    page.wait_for_function('n=>nodes.length===n+1',arg=count)
+    assert page.evaluate('n=>nodes[n].stops===0',peer)
+    a.locator('.play').click()
+    count=page.evaluate('nodes.length')
+    a.locator('.dj-wave').click(position={'x':40,'y':15})
+    assert page.evaluate('nodes.length')==count
+    a.locator('.set').click()
+    assert a.locator('.mark').inner_text()!='0:00.0'
+    a.locator('.play').click()
+    page.wait_for_function('n=>nodes.length===n+1',arg=count)
+    print('Seek preview/commit, cancellation, fine waveform, range, paused CUE, PCM lock and peer continuity passed',flush=True)
     # Swap in both directions. Retain node counters, not references to old audio buffers.
     for playing,idle,dest,side in [(a,b,'0',1),(b,a,'1',2)]:
         if not idle.locator('.load').is_enabled():

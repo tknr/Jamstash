@@ -34,7 +34,17 @@ const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnec
         node.playbackRate = {setValueAtTime:(...a)=>node.values.push(a)};
         nodes.push(node); return node;
     }};
-const env = {Audio, OfflineAudioContext, Blob, AbortController, setTimeout, clearTimeout,
+class GainNode {
+    constructor() {
+        this.events = []; this.gain = {value:1,
+            cancelScheduledValues: t => this.events.push(['cancel',t]),
+            setValueAtTime: (v,t) => this.events.push(['set',v,t]),
+            linearRampToValueAtTime: (v,t) => this.events.push(['ramp',v,t])};
+    }
+    connect(target){this.target=target;} disconnect(){this.disconnected=true;}
+}
+ctx.state='running';
+const env = {window:{GainNode},Audio, OfflineAudioContext, Blob, AbortController, setTimeout, clearTimeout,
     setInterval:()=>1, clearInterval(){}, URL:{createObjectURL(){const url='blob:'+ ++serial; urls.add(url); return url;},
         revokeObjectURL(url){assert(urls.delete(url));}},
     fetch:async url=> {
@@ -122,7 +132,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     // without losing PCM, replacing the other source, or changing shared clock.
     const keyErrors=[], processors=[], gainA={}, gainB={};
     let failCreate=true;
-    env.window={AudioWorkletNode: class {
+    env.window.AudioWorkletNode= class {
         constructor(ctx,name) {
             assert.equal(name,'jamstash-keylock-029');
             if(failCreate) throw Error('Worklet constructor failed');
@@ -130,24 +140,46 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
             this.parameters=new Map([['speed',{setValueAtTime(){}}]]);
             processors.push(this);
         }
-        connect(){} disconnect(){}
-    }};
+        connect(target){this.target=target;} disconnect(){this.disconnected=true;}
+    };
     const support={ready:true,reportError(err){keyErrors.push(err.message);}};
     const unlocked=env.deckAudio(ctx,gainA,support), locked=env.deckAudio(ctx,gainB,support);
     await load(unlocked,'track-a','pcm'); await load(locked,'track-b','pcm');
     await unlocked.play(); const peer=nodes.at(-1);
     locked.setRate(1.02,true); await locked.play(); const badNode=nodes.at(-1);
-    assert.equal(badNode.targets.at(-1),gainB);
+    assert.equal(badNode.targets.at(-1).target,gainB);
     assert.equal(keyErrors.length,1); assert.equal(peer.stops,0);
     locked.pause(); failCreate=false;
     locked.setRate(1.02,true); await locked.play(); const liveNode=nodes.at(-1);
     assert.equal(liveNode.targets.at(-1),processors[0]);
-    processors[0].onprocessorerror();
-    assert.equal(liveNode.targets.at(-1),gainB); assert.equal(liveNode.stops,0);
+    // A committed playing seek crossfades only its own PCM voice.
+    const peerPosition=unlocked.currentTime;
+    const oldStop=liveNode.stops;
+    locked.seekTo(10,true);
+    const next=nodes.at(-1);
+    assert.equal(liveNode.stops,oldStop+1);
+    assert.equal(next.starts[0][1],10);
+    assert.equal(next.targets.at(-1),processors[1]);
+    assert.equal(processors[0].target.events.at(-1)[0],'ramp');
+    assert.equal(processors[0].target.events.at(-1)[1],0);
+    assert.equal(processors[1].target.events.at(-1)[1],1);
+    assert.equal(locked.currentTime,10);
+    assert.equal(peer.stops,0); assert.equal(unlocked.currentTime,peerPosition);
+    // Rapid successive seeks retire at most one outgoing node.
+    locked.seekTo(12,true);
+    assert.equal(next.stops,1); assert(processors[0].disconnected);
+    const current=nodes.at(-1);
+    assert.equal(current.starts[0][1],12);
+    // The bounded retirement fallback releases the old processor even
+    // when the test clock is frozen and no onended event is delivered.
+    await new Promise(resolve=>setTimeout(resolve,100));
+    assert(processors[1].disconnected); assert.equal(peer.stops,0);
+    processors[2].onprocessorerror();
+    assert.equal(current.targets.at(-1).target,gainB); assert.equal(current.stops,0);
     assert.equal(peer.stops,0); assert.equal(keyErrors.length,2);
-    ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>0);
+    ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>12);
     unlocked.destroy(); locked.destroy(); assert.equal(env.pcmUsed,0);
-    console.log('Key Lock construction and runtime fallback preserve both PCM clocks and peer source');
+    console.log('Key Lock construction, seek crossfade and runtime fallback preserve peer source');
     const probe=env.playbackProbe();
     probe.sample(0,10,true); probe.sample(200,10,true); probe.sample(400,10,true); probe.sample(600,10,true);
     assert.equal(probe.summary(),'stall 1/600ms');

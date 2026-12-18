@@ -106,6 +106,18 @@ audio.seeking = false;
 smooth.checked = false; scroll.size(750, 140); scroll(marks, 8, true);
 assert.equal(canvas.width, 750); assert(!active);
 console.log('Smooth scroll, 400 ms gap, drift, refill, waiting, pause, seek and fallback passed');
+// Drag preview paints a hypothetical coordinate, without touching audio
+// or running the predictive motion. Release resumes real-clock motion.
+smooth.checked=true; scroll.size(750,140); scroll(marks,8,true); assert(active);
+const realTime=audio.currentTime;
+scroll(marks,8,false,220); assert(!active); assert.equal(audio.currentTime,realTime);
+const previewCopies=copies;
+scroll(marks,8,false,220); assert.equal(copies,previewCopies);
+scroll(marks,8,false,221); assert(copies>previewCopies);
+scroll(marks,8,false); assert(active); assert.equal(audio.currentTime,realTime);
+scroll.cancel();
+console.log('Waveform seek preview holds visual position without altering the audio clock');
+
 
 // Model Safari reporting running while its shared audio clock is frozen.
 let timeout, retry = false, resumes = 0, cycles = 0, primes = 0, pendingSuspend;
