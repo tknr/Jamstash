@@ -24,5 +24,9 @@ fi
 PYTHON="$VENV/bin/python"
 "$PYTHON" --version
 uv pip install --python "$PYTHON" -r "$BASEDIR/tools/requirements-webkit.txt"
-"$PYTHON" -m playwright install --with-deps webkit
-echo "WebKit の準備が完了しました。./run_dj_engine_smoke.sh でテストできます。"
+# Install both browser builds and their system dependencies in one operation.
+"$PYTHON" -m playwright install --with-deps webkit firefox
+echo "WebKit / Firefox の準備が完了しました。"
+echo "DJ: ./run_dj_engine_smoke.sh --headless"
+echo "Compact Menu: ./env/bin/python tools/compact-menu-smoke.py --browser webkit"
+echo "Compact Menu: ./env/bin/python tools/compact-menu-smoke.py --browser firefox"
