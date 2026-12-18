@@ -28,6 +28,12 @@ var globals = {settings:{Username:'fixture'}};
 var angular = {module:()=>({directive:(name, parts)=>parts[parts.length-1](player, globals).link(
     {$evalAsync(){},$on(){}}, {on:(event,fn)=>document.querySelector('#open').addEventListener(event,fn),off(){}})})};
 var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[];
+var allocations={sources:0,worklets:0};
+var RealWorklet=window.AudioWorkletNode;
+if(RealWorklet) window.AudioWorkletNode=function(ctx,name,options){
+    if(!options?.processorOptions?.probe) allocations.worklets++;
+    return new RealWorklet(ctx,name,options);
+};
 var RealAudio=Audio, realGain=AudioContext.prototype.createGain, realSource=AudioContext.prototype.createBufferSource;
 window.Audio=function(){
     var a=new RealAudio(), writes={rate:0,lock:0}; audios.push(a);mediaWrites.push(writes);
@@ -48,9 +54,10 @@ AudioContext.prototype.createGain=function(){
     g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max(...a.map(Math.abs));};return g;
 };
 AudioContext.prototype.createBufferSource=function(){
+    allocations.sources++;
     var n=realSource.call(this),rec={node:n,starts:0,stops:0};
     var start=n.start.bind(n),stop=n.stop.bind(n);
-    n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
+    n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;rec.scheduled=performance.now();return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
     return n;
 };
 </script><script src="dj-analysis.js"></script><script src="dj.js"></script>'''
@@ -165,8 +172,10 @@ def smoke(page, tracks, actual, server):
     assert a.locator('.lock').is_disabled()
     if actual:
         a.locator('.seek').evaluate("el=>{el.value=15;el.oninput();el.onchange()}")
+    prepared=page.evaluate('({...allocations})')
     a.locator('.play').click()
     page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001', timeout=30000)
+    assert prepared==page.evaluate('({...allocations})'), 'Unlocked PCM Play allocated a voice'
     retry_lock=page.locator('.mx-keylock-retry')
     assert retry_lock.is_disabled()
     before=page.evaluate('nodes.map(n=>[n.starts,n.stops])')
@@ -181,10 +190,36 @@ def smoke(page, tracks, actual, server):
     page.wait_for_function("document.querySelector('.mx-keylock-state').textContent.includes('Ready')", timeout=20000)
     assert not a.locator('.lock').is_disabled()
     a.locator('.lock').check()
-    a.locator('.play').click()
-    page.wait_for_function('nodes.length===2 && nodes[1].starts===1 && gains[1].peak()>0.001', timeout=30000)
-    a.locator('.play').click()
+    page.locator('.mx-stats').check()
+    page.locator('.mx-mode').click()
+    play=page.locator('.mx-A .play')
+    page.wait_for_function('contexts[0].state==="running"')
+    page.wait_for_function('gains[1].peak()<0.001')
+    page.wait_for_function("/standby lock(?! init)/.test(document.querySelector('.mx-stat-a').textContent)")
+    prepared=page.evaluate('({...allocations})')
+    play.evaluate('''el=>el.addEventListener('pointerdown',e=>{
+        const at=performance.now(); window.startup={at};
+        const poll=setInterval(()=>{
+            if(gains[1].peak()>0.001){startup.render=performance.now()-at;clearInterval(poll)}
+            else if(performance.now()-at>30000){startup.render=-1;clearInterval(poll)}
+        },5)
+    },{once:true,capture:true})''')
+    play.hover(); page.mouse.down()
+    # Source starts on down, before release/click; both retain one voice.
+    page.wait_for_function('nodes.length===2 && nodes[1].starts===1',timeout=3000)
+    page.mouse.up()
+    assert prepared==page.evaluate('({...allocations})'), 'Locked PCM Play allocated a voice'
+    assert page.evaluate('nodes[1].stops===0')
+    page.wait_for_function('startup.render!==undefined && startup.render>=0',timeout=30000)
+    page.wait_for_function("document.querySelector('.mx-stat-a').textContent.includes('warm · start') && /DSP [0-9]+ms/.test(document.querySelector('.mx-stat-a').textContent)",timeout=5000)
+    if not actual:
+        elapsed=page.evaluate('startup.render')
+        assert elapsed<2000,elapsed
+        print(f'Prepared PCM Lock: pointerdown → graph signal {elapsed:.1f} ms (not speaker latency)',flush=True)
+    print('Prepared PCM:',page.locator('.mx-stat-a').inner_text(),flush=True)
+    play.click()
     assert page.evaluate('nodes[1].stops===1')
+    page.locator('.mx-mode').click()
     page.evaluate('nodes.length=0')
     print('Key Lock HTTP 503, unlocked PCM, active playback retry guard and idle retry passed',flush=True)
     load(a,'stream'); load(b,'local')
@@ -250,8 +285,12 @@ def smoke(page, tracks, actual, server):
     page.locator('.mx-mode').click()
     b.locator('.seek').evaluate("el=>{el.value=10;el.oninput();el.onchange()}")
     assert page.evaluate('nodes.length===2 && nodes[0].stops>=1 && nodes[1].starts===1')
-    b.locator('.play').click(); b.locator('.set').click(); b.locator('.hold').hover();page.mouse.down()
-    page.wait_for_function('nodes.length===3 && nodes[2].starts===1');page.mouse.up()
+    b.locator('.play').click(); b.locator('.set').click()
+    prepared=page.evaluate('({...allocations})')
+    b.locator('.hold').hover();page.mouse.down()
+    page.wait_for_function('nodes.length===3 && nodes[2].starts===1')
+    assert prepared==page.evaluate('({...allocations})'), 'Paused CUE allocated a voice'
+    page.mouse.up()
     assert page.evaluate('nodes[2].stops===1')
     a.locator('.play').click()
     page.wait_for_function('audios[0].paused')

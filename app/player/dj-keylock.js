@@ -1,11 +1,12 @@
 /* GPL-2.0. Stereo pitch compensation after AudioBufferSourceNode.
  * Source rate controls tempo. Two overlapping read heads run at the inverse
  * rate and periodically realign near the nominal delay using waveform similarity.
- * No whole-track copy, message traffic or allocations in the audio callback. */
+ * No whole-track copy or per-block allocation. One startup render acknowledgement. */
 'use strict';
 class JamstashKeyLock extends AudioWorkletProcessor {
     static get parameterDescriptors() {
-        return [{name: 'speed', defaultValue: 1, minValue: 0.8, maxValue: 1.2, automationRate: 'k-rate'}];
+        return [{name: 'speed', defaultValue: 1, minValue: 0.8, maxValue: 1.2, automationRate: 'k-rate'},
+            {name: 'armed', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate'}];
     }
     constructor(options) {
         super();
@@ -21,7 +22,9 @@ class JamstashKeyLock extends AudioWorkletProcessor {
         this.mix = new Float32Array(this.hop);
         for (let i = 0; i < this.hop; i++) this.mix[i] = 0.5 - 0.5 * Math.cos(Math.PI * i / this.hop);
         this.write = this.phase = 0;
+        this.reported = false;
         this.a = this.b = -this.delay;
+        this.port.postMessage('ready');
     }
     align(position, target) {
         const span = Math.floor(this.hop * 0.62);
@@ -49,7 +52,9 @@ class JamstashKeyLock extends AudioWorkletProcessor {
     process(inputs, outputs, parameters) {
         const input = inputs[0], output = outputs[0];
         if (!this.live) return false;
-        if (!input.length) return true;
+        // Unstarted standby: output is silent; no correlation search, ring
+        // writes or transport advancement before the source is scheduled.
+        if (!input.length || parameters.armed && parameters.armed[0] < 0.5) return true;
         const left = input[0], right = input[1] || left;
         const step = 1 / parameters.speed[0], mask = this.mask;
         for (let i = 0; i < left.length; i++) {
@@ -70,12 +75,17 @@ class JamstashKeyLock extends AudioWorkletProcessor {
             }
             this.write++; this.a += step; this.b += step;
         }
+        if (!this.reported && this.write >= this.delay) {
+            this.reported = true;
+            // Render-side progress, not proof of audible hardware output.
+            this.port.postMessage('rendered');
+        }
         return true;
     }
 }
 // A timed-out worklet load may finish after a later Retry. Registration
 // is idempotent even when the same module is evaluated under another URL.
-if (!globalThis.jamstashKeyLock029Registered) {
-    registerProcessor('jamstash-keylock-029', JamstashKeyLock);
-    globalThis.jamstashKeyLock029Registered = true;
+if (!globalThis.jamstashKeyLock0211Registered) {
+    registerProcessor('jamstash-keylock-0211', JamstashKeyLock);
+    globalThis.jamstashKeyLock0211Registered = true;
 }

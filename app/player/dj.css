@@ -296,3 +296,6 @@
     font-variant-numeric: tabular-nums; pointer-events: none;
 }
 #jam-dj .dj-seek-target[hidden] { display: none; }
+
+/* Mix has no vertical scrolling over its transport; use touch-down there. */
+#jam-dj.mx-open .mx-play .play { touch-action: none; }

@@ -29,7 +29,7 @@ class OfflineAudioContext {
 }
 const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnect(){}}),
     createBufferSource() {
-        const node = {starts:[], stops:0, values:[], targets:[], connect(target){this.targets.push(target);}, disconnect(){},
+        const node = {starts:[], stops:0, values:[], targets:[], connect(target){this.targets.push(target);}, disconnect(){this.disconnected=true;},
             start(...a){this.starts.push(a);}, stop(){this.stops++;}};
         node.playbackRate = {setValueAtTime:(...a)=>node.values.push(a)};
         nodes.push(node); return node;
@@ -44,7 +44,7 @@ class GainNode {
     connect(target){this.target=target;} disconnect(){this.disconnected=true;}
 }
 ctx.state='running';
-const env = {window:{GainNode},Audio, OfflineAudioContext, Blob, AbortController, setTimeout, clearTimeout,
+const env = {inputTime:()=>Date.now(),window:{GainNode},Audio, OfflineAudioContext, Blob, AbortController, setTimeout, clearTimeout,
     setInterval:()=>1, clearInterval(){}, URL:{createObjectURL(){const url='blob:'+ ++serial; urls.add(url); return url;},
         revokeObjectURL(url){assert(urls.delete(url));}},
     fetch:async url=> {
@@ -134,10 +134,11 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     let failCreate=true;
     env.window.AudioWorkletNode= class {
         constructor(ctx,name) {
-            assert.equal(name,'jamstash-keylock-029');
+            assert.equal(name,'jamstash-keylock-0211');
             if(failCreate) throw Error('Worklet constructor failed');
-            this.port={postMessage(){}};
-            this.parameters=new Map([['speed',{setValueAtTime(){}}]]);
+            this.port={postMessage(){}, close(){this.closed=true;}};
+            this.armed=[]; this.pitch=[];
+            this.parameters=new Map([['speed',{setValueAtTime:(...args)=>this.pitch.push(args)}], ['armed',{setValueAtTime:(...args)=>this.armed.push(args)}]]);
             processors.push(this);
         }
         connect(target){this.target=target;} disconnect(){this.disconnected=true;}
@@ -180,6 +181,77 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>12);
     unlocked.destroy(); locked.destroy(); assert.equal(env.pcmUsed,0);
     console.log('Key Lock construction, seek crossfade and runtime fallback preserve peer source');
+    // Low latency: no allocation on prepared Play, no PCM copies, one
+    // standby per stopped deck, and no disturbance of the running peer.
+    let wall=1000, handles=0;
+    const timers=new Map();
+    env.inputTime=()=>wall;
+    env.setInterval=(fn,ms)=>{timers.set(++handles,{fn,ms});return handles;};
+    env.clearInterval=id=>timers.delete(id);
+    function sample(ms=16) {
+        wall+=ms;
+        for(const {fn,ms:delay} of Array.from(timers.values())) if(delay===16) fn();
+    }
+    const fast=env.deckAudio(ctx,{},support), other=env.deckAudio(ctx,{},support);
+    await load(fast,'fast','pcm'); await load(other,'other','pcm');
+    fast.setRate(1.05,true); other.setRate(1,false);
+    const baseNodes=nodes.length, baseLocks=processors.length;
+    assert(fast.prepare()); assert(fast.prepare()); assert(other.prepare());
+    assert.equal(nodes.length,baseNodes+2); assert.equal(processors.length,baseLocks+1);
+    const warm=nodes[baseNodes], warmLock=processors.at(-1), peerWarm=nodes.at(-1);
+    assert.equal(warm.buffer,fast.analysisSrc); assert.equal(peerWarm.buffer,other.analysisSrc);
+    assert.equal(warm.starts.length,0); assert.equal(warmLock.armed.length,0);
+    assert(fast.latencySummary().includes('standby lock init'));
+    warmLock.port.onmessage({data:'ready'});
+    assert.equal(fast.latencySummary(),'standby lock');
+    assert.equal(env.pcmUsed,40*24000*8);
+    fast.currentTime=5; fast.setRate(.98,true); assert(fast.prepare());
+    assert.equal(nodes.length,baseNodes+2);
+    await other.play(wall); const otherStart=peerWarm.starts.length;
+    const atClick=wall-4;
+    await fast.play(atClick);
+    assert.equal(nodes.length,baseNodes+2); assert.equal(processors.length,baseLocks+1);
+    assert.equal(warm.starts[0][1],5); assert.equal(warm.values.at(-1)[0],.98);
+    assert.equal(warmLock.armed[0][0],1); assert.equal(warmLock.pitch[0][0],.98);
+    assert.equal(fast.latencySummary(),'warm · start 4ms · clock pending · DSP pending');
+    ctx.currentTime+=.02; sample(20); wall+=15; warmLock.port.onmessage({data:'rendered'}); sample();
+    assert.equal(fast.latencySummary(),'warm · start 4ms · clock 24ms · DSP 39ms');
+    assert.equal(peerWarm.starts.length,otherStart); assert.equal(peerWarm.stops,0);
+    fast.pause(); assert(fast.prepare()); const nextWarm=nodes.at(-1), nextLock=processors.at(-1);
+    assert.equal(nextWarm.buffer,warm.buffer); assert.equal(warm.stops,1);
+    fast.currentTime=8; fast.setRate(1.03,true);
+    assert(fast.prepare()); assert.equal(nodes.at(-1),nextWarm);
+    // Lock toggle discards only the unstarted standby; no stop() on it.
+    fast.setRate(1.03,false); assert(nextWarm.disconnected); assert.equal(nextWarm.stops,0);
+    assert(nextLock.disconnected); assert(nextLock.port.closed);
+    assert(fast.prepare()); const noLock=nodes.at(-1);
+    await fast.play(wall,9); assert.equal(nodes.at(-1),noLock); assert.equal(noLock.starts[0][1],9);
+    assert(fast.latencySummary().includes('DSP n/a'));
+    fast.pause(); fast.setRate(1,true); assert(fast.prepare());
+    const idleLock=processors.at(-1), idleNode=nodes.at(-1);
+    // A failed standby processor falls back to the same unlocked source.
+    idleLock.onprocessorerror(); assert(idleLock.disconnected);
+    assert.equal(idleNode.starts.length,0);
+    await fast.play(wall); assert.equal(nodes.at(-1),idleNode);
+    assert.equal(idleNode.starts.length,1); assert.equal(peerWarm.stops,0);
+    // Fixed clock produces timeout, not a false latency measurement.
+    sample(2100); assert(fast.latencySummary().includes('clock timeout'));
+    fast.pause(); fast.setRate(1,true); assert(fast.prepare());
+    const obsolete=nodes.at(-1), obsoleteLock=processors.at(-1);
+    await load(fast,'replacement-fast','pcm'); assert(obsolete.disconnected);
+    assert.equal(obsolete.starts.length,0); assert(obsoleteLock.disconnected);
+    assert(fast.prepare()); const replacement=nodes.at(-1);
+    fast.destroy(); other.destroy(); await tick(); assert(replacement.disconnected);
+    const cold=env.deckAudio(ctx,{},support);
+    await load(cold,'cold','pcm');
+    const create=ctx.createBufferSource;
+    ctx.createBufferSource=()=>{throw Error('standby unavailable')};
+    assert.equal(cold.prepare(),false);
+    ctx.createBufferSource=create;
+    await cold.play(wall); assert(cold.latencySummary().includes('cold · start'));
+    cold.destroy(); await tick();
+    assert.equal(env.pcmUsed,0); assert.equal(timers.size,0);
+    console.log('Low latency: prepared Play/Pause/CUE, rate, lock, timeout, replacement, peer and cleanup passed');
     const probe=env.playbackProbe();
     probe.sample(0,10,true); probe.sample(200,10,true); probe.sample(400,10,true); probe.sample(600,10,true);
     assert.equal(probe.summary(),'stall 1/600ms');

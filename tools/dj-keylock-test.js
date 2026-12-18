@@ -4,8 +4,8 @@ const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:a
 const code = fs.readFileSync(require.resolve('../app/player/dj-keylock.js'), 'utf8');
 for (const sampleRate of [44100,48000]) {
     let Lock, registrations = 0;
-    const context = vm.createContext({sampleRate,Math,AudioWorkletProcessor:class {constructor(){this.port={};}},
-        registerProcessor(name, cls){assert.equal(name,'jamstash-keylock-029');Lock=cls;registrations++;}});
+    const context = vm.createContext({sampleRate,Math,AudioWorkletProcessor:class {constructor(){this.messages=[];this.port={postMessage:m=>this.messages.push(m)};}},
+        registerProcessor(name, cls){assert.equal(name,'jamstash-keylock-0211');Lock=cls;registrations++;}});
     // Wrapping in blocks simulates independent module lexical scopes in one
     // WorkletGlobalScope, including a late completion after Retry.
     vm.runInContext('{' + code + '}', context);
@@ -15,6 +15,16 @@ for (const sampleRate of [44100,48000]) {
     assert.equal(probe.live,false);
     assert.equal(probe.left,undefined);
     assert.equal(probe.process([],[],{}),false);
+    // Standby stays silent and does not advance its DSP clock even if the
+    // engine supplies an input channel of zeros or signal before start.
+    const standby=new Lock(), input=new Float32Array(128).fill(.5);
+    const idleOut=[new Float32Array(128),new Float32Array(128)];
+    for(let i=0;i<100;i++) standby.process([[input,input]],[idleOut],{speed:[1],armed:[0]});
+    assert.equal(standby.write,0); assert.deepEqual(standby.messages,['ready']);
+    assert(idleOut.every(ch=>ch.every(x=>x===0)));
+    for(let i=0;i<30;i++) standby.process([[input,input]],[idleOut],{speed:[1],armed:[1]});
+    assert.equal(standby.write,30*128); assert.deepEqual(standby.messages,['ready','rendered']);
+    assert(idleOut[0].some(x=>x>.45));
     for (const speed of [0.82,0.92,0.98,1,1.02,1.0525,1.16,1.18]) {
         const processor=new Lock(), x=new Float32Array(128), y=new Float32Array(128);
         const out=[new Float32Array(128),new Float32Array(128)];

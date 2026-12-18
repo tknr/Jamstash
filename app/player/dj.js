@@ -1,4 +1,4 @@
-/* DJ 0.2.10 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.11 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -14,14 +14,59 @@
             '.' + ('0' + ticks % 100).slice(-2);
     }
 
+    function inputTime(event) {
+        var now = typeof performance === 'undefined' ? Date.now() : performance.now();
+        var stamp = event && event.timeStamp;
+        return typeof stamp === 'number' && stamp > 0 && stamp <= now && now - stamp < 10000 ? stamp : now;
+    }
+
+    // Mix Play reacts to contact when the PCM context already runs. Keep
+    // native click for keyboards, assistive technology, scrolling Controls
+    // and suspended contexts (touch activation may require pointerup/click).
+    function fastPress(button, canFast, action, unlock) {
+        var pending = [], owner = null;
+        function remember(id) {
+            var i = pending.indexOf(id);
+            if (i >= 0) { pending.splice(i, 1); }
+            pending.push(id);
+            if (pending.length > 8) { pending.shift(); } // cancelled pointers are bounded
+        }
+        button.onpointerdown = function (e) {
+            if (e.button || button.disabled) { return; }
+            if (owner !== null) { remember(e.pointerId); return; }
+            if (canFast()) {
+                owner = e.pointerId; remember(owner);
+                try { button.setPointerCapture(e.pointerId); } catch (_) { /* synthetic event */ }
+                action(inputTime(e));
+            } else { pending = []; }
+        };
+        button.onpointerup = button.onpointercancel = button.onlostpointercapture = function (e) {
+            if (owner === e.pointerId) { owner = null; }
+        };
+        button.onclick = function (e) {
+            // A physical click after our pointerdown must not toggle twice.
+            // Safari may deliver a MouseEvent with no matching pointer ID.
+            var i = e ? pending.indexOf(e.pointerId) : -1;
+            if (i < 0 && e && e.detail > 0 && pending.length) { i = pending.length - 1; }
+            if (i >= 0) {
+                var id = pending.splice(i, 1)[0];
+                if (owner === id) { owner = null; }
+                if (unlock) { unlock(); } // iOS may activate on touch release.
+                return;
+            }
+            if (!button.disabled) { action(inputTime(e)); }
+        };
+        return function () { owner = null; };
+    }
+
     // Pointer capture keeps momentary controls safe on touch screens.
     function hold(button, down, up) {
         var owner = null;
-        function start(id) {
-            if (owner !== null) { return; }
+        function start(id, event) {
+            if (owner !== null || button.disabled) { return; }
             owner = id;
             button.classList.add('mx-held');
-            down();
+            down(inputTime(event));
         }
         function release() {
             if (owner === null) { return; }
@@ -30,16 +75,16 @@
             up();
         }
         button.onpointerdown = function (e) {
-            if (e.button || owner !== null) { return; }
+            if (e.button || owner !== null || button.disabled) { return; }
             button.setPointerCapture(e.pointerId);
-            start(e.pointerId);
+            start(e.pointerId, e);
         };
         button.onpointerup = button.onpointercancel = button.onlostpointercapture = function (e) {
             if (owner === e.pointerId) { release(); }
         };
         button.oncontextmenu = function (e) { e.preventDefault(); };
         button.onkeydown = function (e) {
-            if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); start('key'); }
+            if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); start('key', e); }
         };
         button.onkeyup = function (e) {
             if (owner === 'key' && (e.key === ' ' || e.key === 'Enter')) { release(); }
@@ -238,7 +283,7 @@
 
     // Key Lock is optional. Initialization must never replace the shared
     // AudioContext or touch a deck's source/buffer. All retries start idle.
-    var keyLockName = 'jamstash-keylock-029';
+    var keyLockName = 'jamstash-keylock-0211';
     function keyLockSupport(ctx, changed, canInit) {
         var closed = false, busy = false, controller;
         var maxAttempts = 4;
@@ -277,7 +322,7 @@
                 node = new window.AudioWorkletNode(ctx, keyLockName, {
                     outputChannelCount: [2], processorOptions: {probe: true}
                 });
-                if (!node.parameters.get('speed')) { throw Error('speed parameter missing'); }
+                if (!node.parameters.get('speed') || !node.parameters.get('armed')) { throw Error('Worklet parameters missing'); }
             } finally {
                 if (node) { node.disconnect(); node.port.close(); }
             }
@@ -345,7 +390,7 @@
                 plain = new URL('player/dj-keylock.js', document.baseURI);
                 if (plain.origin !== location.origin) { throw Error('Worklet must be same-origin'); }
                 versioned = new URL(plain.href);
-                versioned.searchParams.set('v', '029');
+                versioned.searchParams.set('v', '0211');
                 if (support.attempts > 1) {
                     versioned.searchParams.set('retry', String(support.attempts) + '-' + Date.now());
                 }
@@ -403,11 +448,12 @@
     }
 
     function deckAudio(ctx, gain, support) {
-        var processor, envelope, retired, useLock = false;
+        var processor, envelope, retired, standby, preparing = false, useLock = false;
+        var latency, latencyTimer;
         function disposeLock(node) {
             if (!node) { return; }
             node.onprocessorerror = null;
-            try { node.port.postMessage(null); node.port.close(); } catch (_) { /* already failed */ }
+            try { node.port.onmessage = null; node.port.postMessage(null); node.port.close(); } catch (_) { /* already failed */ }
             try { node.disconnect(); } catch (_) { /* already disconnected */ }
         }
         function disconnectLock() {
@@ -432,12 +478,42 @@
                 if (mode !== 'pcm' && !loading && url && (name !== 'error' || native.error)) { emit(name); }
             };
         });
+        // A startup measurement is scoped to one request/source. JS clock
+        // observation and Worklet acknowledgement are not speaker latency.
+        function stopLatency(reason) {
+            clearInterval(latencyTimer); latencyTimer = null;
+            if (latency && latency.clock == null) { latency.clock = reason; }
+            if (latency && latency.dsp === 'pending') { latency.dsp = reason; }
+        }
+        function measureStart(requestAt, warm, locked, initialized, node, at) {
+            stopLatency('cancelled');
+            var record = latency = {warm: warm, initialized: initialized, scheduled: Math.max(0, inputTime() - requestAt),
+                clock: null, dsp: locked ? 'pending' : 'n/a', request: requestAt};
+            var until = inputTime() + 2000;
+            latencyTimer = setInterval(function () {
+                if (latency !== record || source !== node) { return; }
+                var now = inputTime();
+                if (record.clock == null && ctx.currentTime > at) { record.clock = Math.max(0, now - requestAt); }
+                if (record.clock != null && record.dsp !== 'pending') {
+                    clearInterval(latencyTimer); latencyTimer = null;
+                } else if (now >= until) { stopLatency('timeout'); }
+            }, 16);
+        }
+        function latencyText(value) { return typeof value === 'number' ? Math.round(value) + 'ms' : value == null ? 'pending' : value; }
+        api.latencySummary = function () {
+            var ready = standby ? (standby.processor ? 'standby lock' + (standby.initialized ? '' : ' init') : 'standby PCM') : '';
+            if (!latency) { return ready || '—'; }
+            return (ready ? ready + ' · ' : '') + (latency.warm ? (latency.initialized ? 'warm' : 'warm/init') : 'cold') +
+                ' · start ' + latencyText(latency.scheduled) + ' · clock ' + latencyText(latency.clock) +
+                ' · DSP ' + latencyText(latency.dsp);
+        };
         function pcmTime(at) {
             var now = at == null ? ctx.currentTime : at;
             return buffer ? Math.min(buffer.duration, Math.max(0, offset + (source ? (now - anchor) * speed : 0))) : 0;
         }
         function detach(soft) {
             clearInterval(timer); timer = null;
+            stopLatency('cancelled');
             clearRetired();
             if (!source) { return; }
             var node = source, oldProcessor = processor, oldEnvelope = envelope;
@@ -472,56 +548,118 @@
             try { node.stop(); } catch (_) { /* already ended */ }
             dispose();
         }
-        function launch(soft) {
-            if (!buffer || offset >= buffer.duration) { return; }
-            var node = ctx.createBufferSource();
+        function disposeVoice(voice) {
+            if (!voice) { return; }
+            voice.node.onended = null;
+            voice.node.disconnect();
+            disposeLock(voice.processor);
+            voice.envelope.disconnect();
+        }
+        function clearStandby() {
+            var old = standby; standby = null;
+            // An unused AudioBufferSourceNode has never been started.
+            // Disconnect it without stop(), and let the graph release it.
+            disposeVoice(old);
+        }
+        function buildVoice() {
+            var node = ctx.createBufferSource(), voice;
             node.buffer = buffer;
-            // A private per-voice envelope never rewrites the crossfader,
-            // level or shared master. It also bounds the seek crossfade.
-            try { envelope = new window.GainNode(ctx); }
-            catch (_) { envelope = ctx.createGain(); }
-            envelope.connect(gain);
-            if (useLock && api.lockSupported) {
-                try {
-                    processor = new window.AudioWorkletNode(ctx, keyLockName, {
-                        outputChannelCount: [2], parameterData: {speed: speed}
-                    });
-                    processor.onprocessorerror = function () {
-                        if (source !== node) { return; }
-                        node.disconnect(); disconnectLock(); node.connect(envelope);
-                        useLock = false;
-                        if (support.reportError) { support.reportError(Error('AudioWorklet processorerror')); }
+            // One shared AudioBuffer reference; the standby is never started.
+            // Each voice has its own envelope so the peer and mixer are untouched.
+            var env;
+            try { env = new window.GainNode(ctx); }
+            catch (_) { env = ctx.createGain(); }
+            voice = {node: node, envelope: env, processor: null, initialized: false};
+            try {
+                env.connect(gain);
+                if (useLock && api.lockSupported) {
+                    try {
+                        var lock = new window.AudioWorkletNode(ctx, keyLockName, {
+                            outputChannelCount: [2], parameterData: {speed: speed, armed: 0}
+                        });
+                        voice.processor = lock;
+                        lock.onprocessorerror = function () {
+                            if (standby !== voice && source !== node) { return; }
+                            node.disconnect(); disposeLock(voice.processor); voice.processor = null;
+                            if (source === node) { processor = null; }
+                            node.connect(env); useLock = false;
+                            if (source === node && latency && latency.dsp === 'pending') { latency.dsp = 'failed'; }
+                            if (support.reportError) { support.reportError(Error('AudioWorklet processorerror')); }
+                            emit('lockerror');
+                        };
+                        lock.port.onmessage = function (event) {
+                            if (event.data === 'ready') { voice.initialized = true; return; }
+                            if (source === node && latency && latency.dsp === 'pending' &&
+                                event.data === 'rendered') { latency.dsp = Math.max(0, inputTime() - latency.request); }
+                        };
+                        lock.connect(env);
+                    } catch (err) {
+                        disposeLock(voice.processor); voice.processor = null; useLock = false;
+                        if (support.reportError) { support.reportError(err); }
                         emit('lockerror');
-                    };
-                    processor.connect(envelope);
-                } catch (err) {
-                    disconnectLock(); useLock = false;
-                    if (support.reportError) { support.reportError(err); }
-                    emit('lockerror');
+                    }
                 }
-            }
-            node.connect(processor || envelope);
+                node.connect(voice.processor || env);
+                return voice;
+            } catch (err) { disposeVoice(voice); throw err; }
+        }
+        api.prepare = function () {
+            if (preparing || mode !== 'pcm' || loading || problem || !buffer || source) { return false; }
+            var locked = useLock && api.lockSupported;
+            if (standby && !!standby.processor === !!locked) { return true; }
+            clearStandby();
+            // Preparation failure is non-fatal: the normal gesture path can retry.
+            preparing = true;
+            try { standby = buildVoice(); return true; }
+            catch (_) { return false; }
+            finally { preparing = false; }
+        };
+        function launch(soft, requestAt) {
+            if (!buffer || offset >= buffer.duration) { return; }
+            var locked = useLock && api.lockSupported;
+            if (standby && !!standby.processor !== !!locked) { clearStandby(); }
+            var warm = !!standby, voice = standby || buildVoice();
+            standby = null;
+            var node = voice.node;
+            processor = voice.processor; envelope = voice.envelope;
             anchor = ctx.currentTime;
-            if (soft) {
-                envelope.gain.setValueAtTime(0, anchor);
-                envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+            try {
+                if (soft) {
+                    envelope.gain.setValueAtTime(0, anchor);
+                    envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+                }
+                node.playbackRate.setValueAtTime(speed, anchor);
+                if (processor) {
+                    processor.parameters.get('speed').setValueAtTime(speed, anchor);
+                    // The standby processor has not consumed any input. Arm
+                    // it before scheduling the source at the same audio time.
+                    processor.parameters.get('armed').setValueAtTime(1, anchor);
+                }
+                node.onended = function () {
+                    if (source !== node) { return; }
+                    offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
+                };
+                node.start(anchor, offset);
+                source = node;
+            } catch (err) {
+                disposeVoice(voice); processor = envelope = null; clearRetired(); throw err;
             }
-            node.playbackRate.setValueAtTime(speed, anchor);
-            node.onended = function () {
-                if (source !== node) { return; }
-                offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
-            };
-            try { node.start(anchor, offset); } catch (err) { node.disconnect(); disconnectLock(); envelope.disconnect(); envelope = null; clearRetired(); throw err; }
-            source = node;
+            if (requestAt != null) { measureStart(requestAt, warm, !!processor, !processor || voice.initialized, node, anchor); }
             timer = setInterval(function () { emit('timeupdate'); }, 200);
         }
-        api.play = function () {
+        api.play = function (requestAt, cueAt) {
             if (loading || problem) { return Promise.reject(Error('Audio not ready')); }
             if (mode !== 'pcm') { return native.play(); }
             if (!buffer) { return Promise.reject(Error('PCM not ready')); }
             if (source) { return Promise.resolve(); }
+            // Paused PCM CUE can set its source offset and schedule Play
+            // in one command. No intermediate synchronous UI seek redraw.
+            if (cueAt != null && isFinite(cueAt)) {
+                offset = Math.max(0, Math.min(cueAt, buffer.duration));
+                ended = offset >= buffer.duration;
+            }
             if (ended || offset >= buffer.duration) { offset = 0; ended = false; }
-            try { launch(); emit('play'); emit('playing'); return Promise.resolve(); }
+            try { launch(false, requestAt == null ? inputTime() : requestAt); emit('play'); emit('playing'); return Promise.resolve(); }
             catch (err) { return Promise.reject(err); }
         };
         api.pause = function () {
@@ -532,7 +670,10 @@
         api.setRate = function (value, lock) {
             if (!isFinite(value) || value <= 0) { return; }
             if (mode === 'pcm') {
-                if (!source) { useLock = !!lock && api.lockSupported; }
+                if (!source) {
+                    useLock = !!lock && api.lockSupported;
+                    if (standby && !!standby.processor !== !!useLock) { clearStandby(); }
+                }
                 if (Math.abs(speed - value) < 1e-7) { return; }
                 // Re-anchor before changing the AudioParam. No stop, start, seek,
                 // HTMLMediaElement rate change or pitch-correction reconfiguration.
@@ -565,7 +706,7 @@
                 old.cancelled = true; old.controller.abort();
                 if (old.done) { releaseJob(old); }
             }
-            loading = true; url = ''; useLock = false; detach(); buffer = null;
+            loading = true; url = ''; useLock = false; detach(); clearStandby(); latency = null; buffer = null;
             native.pause(); native.removeAttribute('src'); native.load();
             if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
             offset = anchor = 0; speed = 1; ended = false; problem = null;
@@ -915,6 +1056,7 @@
             else { notify(true); }
         }
         return {
+            warmUp: function () { resume(); prime(); },
             start: function (t) {
                 if (last == null) { check(t); }
                 resume(); prime();
@@ -931,7 +1073,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.10</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.11</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -965,8 +1107,10 @@
         var retry = dialog.querySelector('.mx-recover'), title = dialog.querySelector('header b');
         var klRetry = dialog.querySelector('.mx-keylock-retry'), klState = dialog.querySelector('.mx-keylock-state');
         var klDetails = dialog.querySelector('.mx-keylock-details'), klMonitor = dialog.querySelector('.mx-stat-lock');
+        var supportWasReady = false;
         var support = keyLockSupport(ctx, function () {
-            decks.forEach(function (d) { d.engineStatus(); });
+            var changed = supportWasReady !== support.ready; supportWasReady = support.ready;
+            decks.forEach(function (d) { d.engineStatus(); if (changed) { d.preparePaused(); } });
             lockStatus();
         }, function () { return !decks.some(function (d) { return d.running(); }); });
         function lockStatus() {
@@ -1190,7 +1334,8 @@
                     's · wait ' + waits + (waiting ? '…' : '') + ' · ' + audio.mode +
                     ' · ' + probe.summary() + ' · pause ' + unexpected +
                     ' · rate ' + audio.rateWrites + '/' + audio.lockWrites +
-                    (cancelScan ? ' · scan' : deferred ? ' · queued' : '');
+                    (cancelScan ? ' · scan' : deferred ? ' · queued' : '') +
+                    (audio.mode === 'pcm' ? ' / ' + audio.latencySummary() : '');
             }
             function resizeLane() {
                 var lane = host.querySelector('.mx-scope');
@@ -1318,11 +1463,15 @@
             get('dj-half').onclick = function () { correctBpm(0.5); };
             get('dj-double').onclick = function () { correctBpm(2); };
             function tempo() { return Number(bpm.value) * audio.playbackRate; }
+            function setAudioRate(prepare) {
+                audio.setRate(1 + (Number(pitch.value) + bend) / 100, lock.checked);
+                if (!closed && prepare && audio.paused) { audio.prepare(); }
+            }
             function rate() {
                 get('dj-half').disabled = !scaleBpm(0.5);
                 get('dj-double').disabled = !scaleBpm(2);
                 var value = Number(pitch.value);
-                try { audio.setRate(1 + (value + bend) / 100, lock.checked); }
+                try { setAudioRate(true); }
                 catch (_) { status.textContent = 'Speed change unavailable'; }
                 get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
                 get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
@@ -1367,7 +1516,8 @@
                 drawMarks();
             }
             function stop() { cancelSeek(); ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
-            function start() {
+            function start(requestAt, cueAt) {
+                requestAt = typeof requestAt === 'number' ? requestAt : inputTime();
                 cancelSeek();
                 var request = ++attempt;
                 wanted = true; probe.interrupt();
@@ -1380,10 +1530,10 @@
                     if (audio.mode === 'pcm') {
                         // Initialization may have finished after a paused pitch
                         // edit. Reconcile the selected lock before launch.
-                        if (audio.paused) { rate(); }
+                        if (audio.paused) { setAudioRate(false); }
                         // Schedule on the gesture, but gate visual prediction on real clock movement.
                         clockGuard.start(performance.now());
-                        audio.play().catch(fail);
+                        audio.play(requestAt, cueAt).catch(fail);
                     } else { Promise.all([ctx.resume(), audio.play()]).catch(fail); }
                 } catch (_) { fail(); }
             }
@@ -1432,6 +1582,11 @@
                 status.textContent = 'Loading…';
                 taps = []; clearing = false; pitch.value = 0; bend = 0;
                 marks = null; flags(); syncSeekAccess(0);
+                if (/^pcm/.test(engineSelect.value) && !decks.some(function (d) { return d.running(); })) {
+                    // Bring up the shared clock while the user gesture is live,
+                    // rather than waiting for Play after asynchronous decoding.
+                    clockGuard.warmUp();
+                }
                 audio.loadTrack(url.href, engineSelect.value, sourceSeconds, function (message) {
                     if (!closed && token === serial) { status.textContent = message; }
                 });
@@ -1445,9 +1600,9 @@
             };
             function ready() {
                 if (marks && !audio.loading && !audio.error) {
-                    engineStatus(); disable(false);
+                    engineStatus();
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
-                    rate(); render(); flags(); analyse(false);
+                    rate(); disable(false); render(); flags(); analyse(false);
                 }
             }
             audio.onloadedmetadata = ready;
@@ -1464,7 +1619,7 @@
                 cancelSeek(); wanted = false; probe.interrupt();
                 painter.waiting = waiting = false;
                 if (!pcmActive()) { clockGuard.reset(); }
-                render(); lockStatus(); resumeScans();
+                render(); rate(); lockStatus(); resumeScans();
                 if (!decks.some(function (d) { return d.running(); })) {
                     clockLoop.stop(); monitor();
                 }
@@ -1499,23 +1654,32 @@
             window.addEventListener('pointerup', rangeUp);
             window.addEventListener('pointercancel', rangeCancel);
             seek.onblur = function () { if (seekOwner === seek || rangePointer != null) { cancelSeek(); } };
-            play.onclick = function () {
+            releases.push(fastPress(play, function () {
+                return active && audio.mode === 'pcm' && ctx.state === 'running';
+            }, function (stamp) {
                 if (preview) { preview = false; render(); }
-                else if (audio.paused) { start(); } else { stop(); }
-            };
+                else if (audio.paused) { start(stamp); } else { stop(); }
+            }, function () { if (!closed && wanted && running()) { clockGuard.warmUp(); } }));
             get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = audio.currentTime; save(); };
-            releases.push(hold(get('hold'), function () {
+            releases.push(hold(get('hold'), function (stamp) {
                 var paused = audio.paused;
-                stop();
-                if (jump(marks.cue) && paused) { preview = true; start(); }
+                if (paused && audio.mode === 'pcm' && seekState() && isFinite(marks.cue)) {
+                    preview = true; start(stamp, marks.cue);
+                } else {
+                    stop();
+                    if (marks && jump(marks.cue) && paused) { preview = true; start(stamp); }
+                }
             }, function () { if (preview) { stop(); jump(marks.cue); } }));
             get('clearPad').onclick = function () { clearing = !clearing; drawMarks(); };
             Array.prototype.forEach.call(pads, function (pad, i) {
-                pad.onclick = function () {
+                pad.onclick = function (event) {
+                    var stamp = inputTime(event);
                     cancelSeek(); if (!seekState()) { return; }
                     if (clearing) { marks.hot[i] = null; clearing = false; save(); }
                     else if (marks.hot[i] == null) { marks.hot[i] = audio.currentTime; save(); }
-                    else if (jump(marks.hot[i])) { preview = false; start(); }
+                    else if (audio.mode === 'pcm' && audio.paused && isFinite(marks.hot[i])) {
+                        preview = false; start(stamp, marks.hot[i]);
+                    } else if (jump(marks.hot[i])) { preview = false; start(stamp); }
                 };
             });
             bpm.oninput = function () { edited = true; rate(); };
@@ -1578,7 +1742,7 @@
             return {layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
-                engineStatus: engineStatus,
+                engineStatus: engineStatus, preparePaused: function () { if (audio.paused) { rate(); } },
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
                 measure: function () { needleWidth = wave.clientWidth || 0; position(); },
                 resumeScan: function () {
@@ -1681,7 +1845,8 @@
                 if (globals.settings.Jukebox) { window.alert('Disable Jukebox Mode before opening DJ.'); return; }
                 if (!dialog.showModal || !window.AudioContext) { window.alert('DJ requires a modern Web Audio browser.'); return; }
                 try {
-                    ctx = new AudioContext();
+                    try { ctx = new AudioContext({latencyHint: 'interactive'}); }
+                    catch (_) { ctx = new AudioContext(); }
                     if (player.onPlaybackCommand) { player.onPlaybackCommand('pause'); }
                     player.djActive = true;
                     destroy = mixer(dialog, player, globals.settings, ctx);

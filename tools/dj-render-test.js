@@ -134,6 +134,7 @@ const guard = env.pcmClock(ctx, show => { retry=show; });
 audio.mode='pcm'; smooth.checked=true;
 const guarded=env.scopePainter(host,1,audio,smooth,guard);
 guarded.size(750,140);
+guard.warmUp(); assert(!guard.held()); assert.equal(primes,1);
 guard.start(0); guard.start(20);
 assert.equal(primes,1);
 guarded(marks,8,true); assert(!active);
@@ -141,15 +142,15 @@ for(const t of [200,400,600]) guard.sample(t);
 assert.equal(cycles,0);
 guard.sample(800); assert.equal(cycles,1);
 guard.sample(1000); assert(!retry);
-pendingSuspend(); assert.equal(resumes,3);
+pendingSuspend(); assert.equal(resumes,4);
 guard.sample(1200); assert(retry);
 guard.sample(2000); assert.equal(cycles,1);
 guard.recover(2100); assert.equal(cycles,2);
-timeout(); assert.equal(resumes,4);
+timeout(); assert.equal(resumes,5);
 const late=pendingSuspend;
 guard.sample(2200); guard.recover(2201); late();
-assert.equal(resumes,4); // a late completion must not finish the newer cycle
-pendingSuspend(); assert.equal(resumes,5);
+assert.equal(resumes,5); // a late completion must not finish the newer cycle
+pendingSuspend(); assert.equal(resumes,6);
 ctx.currentTime+=0.3; guard.sample(2300);
 guarded(marks,8); assert(active); assert(!retry);
 ctx.currentTime+=3; guard.sample(5300); assert.equal(cycles,3);
@@ -158,6 +159,6 @@ guard.reset(); guard.start(10000); guard.sample(12000);
 assert.equal(cycles,3); // a single long JS gap cannot trigger recovery
 ctx.state='interrupted';
 for(const t of [12200,12400,12600]) guard.sample(t);
-assert.equal(cycles,3); assert.equal(resumes,7);
+assert.equal(cycles,3); assert.equal(resumes,8);
 guard.close(); guard.sample(15000); assert(!retry);
 console.log('PCM clock warm-up, frozen motion, bounded retry, progress and interruptions passed');

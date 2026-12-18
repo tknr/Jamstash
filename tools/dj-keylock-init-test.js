@@ -29,11 +29,11 @@ function scenario(options = {}) {
     };
     class Node {
         constructor(ctx, name, config) {
-            assert.equal(ctx, context); assert.equal(name, 'jamstash-keylock-029');
+            assert.equal(ctx, context); assert.equal(name, 'jamstash-keylock-0211');
             assert.equal(config.processorOptions.probe, true);
             if (!registered || options.nodeError) throw Error('Unknown processor');
             nodeCount++;
-            this.parameters = new Map([['speed', {}]]);
+            this.parameters = new Map([['speed', {}], ['armed', {}]]);
             this.port = {close(){}};
         }
         disconnect() {}
@@ -57,7 +57,7 @@ function scenario(options = {}) {
     let t = scenario({state:'suspended'});
     assert(await t.support.initialize());
     assert.equal(t.resumeCalls(),1); assert.equal(t.nodeCount(),1);
-    assert.equal(t.calls[0].searchParams.get('v'),'029');
+    assert.equal(t.calls[0].searchParams.get('v'),'0211');
     assert.equal(t.support.state,'Ready'); assert(t.support.details().includes('48000 Hz'));
     assert(!t.support.canRetry()); assert(!(await t.support.initialize()));
     // Runtime processor failure permits an idle re-probe, not re-registration.
