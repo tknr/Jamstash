@@ -303,6 +303,8 @@ module.exports = function (grunt) {
           src: [
           '*.{ico,png,txt,webmanifest}',
           'sw.js',
+          'player/dj-worker.js',
+          'player/dj-keylock.js',
           '.htaccess',
           '**/*.html',
           '**/*.json'

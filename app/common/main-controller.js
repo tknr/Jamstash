@@ -110,7 +110,36 @@ angular.module('JamStash')
     // Pane visibility is state, not inline styles or user-agent sniffing.
     var narrowLibrary = $window.matchMedia('(max-width: 767px)');
     var narrowQueue = $window.matchMedia('(max-width: 1199px)');
-    $rootScope.layout = {artistsOpen: !narrowLibrary.matches, queueOpen: false};
+    var compactMenu = $window.matchMedia('(max-width: 767px), (max-width: 1024px) and (max-height: 500px)');
+    var menuStorageKey = 'jamstash.topMenuOpen';
+    // Keep the viewport default until the user explicitly chooses a state.
+    var menuPreference = null;
+    try {
+        var savedMenu = $window.localStorage.getItem(menuStorageKey);
+        if (savedMenu === 'true' || savedMenu === 'false') { menuPreference = savedMenu === 'true'; }
+    } catch (e) { /* Private mode / blocked storage: use the viewport default. */ }
+    $rootScope.layout = {
+        artistsOpen: !narrowLibrary.matches,
+        queueOpen: false,
+        menuOpen: menuPreference === null ? !compactMenu.matches : menuPreference
+    };
+    $scope.toggleTopMenu = function () {
+        menuPreference = !$rootScope.layout.menuOpen;
+        $rootScope.layout.menuOpen = menuPreference;
+        try {
+            $window.localStorage.setItem(menuStorageKey, String(menuPreference));
+        } catch (e) { /* The in-memory choice still works. */ }
+        // Do not leave a detached floating playlist submenu on re-opening.
+        if (!menuPreference) { $('div.submenu').hide(); }
+    };
+    function onMenuSize() {
+        $scope.$evalAsync(function () {
+            if (menuPreference === null) {
+                $rootScope.layout.menuOpen = !compactMenu.matches;
+                if (!$rootScope.layout.menuOpen) { $('div.submenu').hide(); }
+            }
+        });
+    }
     $rootScope.showQueue = function () { $rootScope.layout.queueOpen = true; };
     $rootScope.hideQueue = function () { $rootScope.layout.queueOpen = false; };
     $scope.toggleQueue = function () { $rootScope.layout.queueOpen = !$rootScope.layout.queueOpen; };
@@ -128,8 +157,10 @@ angular.module('JamStash')
     }
     narrowLibrary.addListener(onLibraryWidth);
     narrowQueue.addListener(onQueueWidth);
+    compactMenu.addListener(onMenuSize);
     $scope.$on('$destroy', function () {
         narrowLibrary.removeListener(onLibraryWidth); narrowQueue.removeListener(onQueueWidth);
+        compactMenu.removeListener(onMenuSize);
     });
 
     $scope.fancyboxOpenImage = function (url) {
@@ -176,6 +207,7 @@ angular.module('JamStash')
         return true;
     };
     $scope.processKeyEvent = function (e) {
+        if (player.djActive) { return; }
         if (e.isDefaultPrevented() ||
             e.repeat ||
             e.altKey || e.metaKey || e.ctrlKey ||

@@ -1,0 +1,1864 @@
+/* DJ 0.2.11 — Keep the real-time controls outside Angular's digest cycle. */
+(function () {
+    'use strict';
+
+    function clock(t) {
+        if (!isFinite(t)) { return '--:--'; }
+        return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2) +
+            '.' + Math.floor(t * 10 % 10);
+    }
+
+    function seekClock(t) {
+        var ticks = Math.round(Math.max(0, t) * 100);
+        return Math.floor(ticks / 6000) + ':' + ('0' + Math.floor(ticks / 100) % 60).slice(-2) +
+            '.' + ('0' + ticks % 100).slice(-2);
+    }
+
+    function inputTime(event) {
+        var now = typeof performance === 'undefined' ? Date.now() : performance.now();
+        var stamp = event && event.timeStamp;
+        return typeof stamp === 'number' && stamp > 0 && stamp <= now && now - stamp < 10000 ? stamp : now;
+    }
+
+    // Mix Play reacts to contact when the PCM context already runs. Keep
+    // native click for keyboards, assistive technology, scrolling Controls
+    // and suspended contexts (touch activation may require pointerup/click).
+    function fastPress(button, canFast, action, unlock) {
+        var pending = [], owner = null;
+        function remember(id) {
+            var i = pending.indexOf(id);
+            if (i >= 0) { pending.splice(i, 1); }
+            pending.push(id);
+            if (pending.length > 8) { pending.shift(); } // cancelled pointers are bounded
+        }
+        button.onpointerdown = function (e) {
+            if (e.button || button.disabled) { return; }
+            if (owner !== null) { remember(e.pointerId); return; }
+            if (canFast()) {
+                owner = e.pointerId; remember(owner);
+                try { button.setPointerCapture(e.pointerId); } catch (_) { /* synthetic event */ }
+                action(inputTime(e));
+            } else { pending = []; }
+        };
+        button.onpointerup = button.onpointercancel = button.onlostpointercapture = function (e) {
+            if (owner === e.pointerId) { owner = null; }
+        };
+        button.onclick = function (e) {
+            // A physical click after our pointerdown must not toggle twice.
+            // Safari may deliver a MouseEvent with no matching pointer ID.
+            var i = e ? pending.indexOf(e.pointerId) : -1;
+            if (i < 0 && e && e.detail > 0 && pending.length) { i = pending.length - 1; }
+            if (i >= 0) {
+                var id = pending.splice(i, 1)[0];
+                if (owner === id) { owner = null; }
+                if (unlock) { unlock(); } // iOS may activate on touch release.
+                return;
+            }
+            if (!button.disabled) { action(inputTime(e)); }
+        };
+        return function () { owner = null; };
+    }
+
+    // Pointer capture keeps momentary controls safe on touch screens.
+    function hold(button, down, up) {
+        var owner = null;
+        function start(id, event) {
+            if (owner !== null || button.disabled) { return; }
+            owner = id;
+            button.classList.add('mx-held');
+            down(inputTime(event));
+        }
+        function release() {
+            if (owner === null) { return; }
+            owner = null;
+            button.classList.remove('mx-held');
+            up();
+        }
+        button.onpointerdown = function (e) {
+            if (e.button || owner !== null || button.disabled) { return; }
+            button.setPointerCapture(e.pointerId);
+            start(e.pointerId, e);
+        };
+        button.onpointerup = button.onpointercancel = button.onlostpointercapture = function (e) {
+            if (owner === e.pointerId) { release(); }
+        };
+        button.oncontextmenu = function (e) { e.preventDefault(); };
+        button.onkeydown = function (e) {
+            if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); start('key', e); }
+        };
+        button.onkeyup = function (e) {
+            if (owner === 'key' && (e.key === ' ' || e.key === 'Enter')) { release(); }
+        };
+        button.onblur = function () { if (owner === 'key') { release(); } };
+        return release;
+    }
+
+    // Preview on pointer movement, commit once on release. The expanded
+    // scope uses source seconds (visible wall time * current playback rate).
+    function seekGesture(surface, relative, state, preview, commit, clear) {
+        var gesture = null;
+        function clamp(value, seconds) { return Math.max(0, Math.min(seconds, value)); }
+        function cancel() {
+            if (!gesture) { return; }
+            var id = gesture.id;
+            gesture = null;
+            if (surface.hasPointerCapture && surface.hasPointerCapture(id)) {
+                try { surface.releasePointerCapture(id); } catch (_) { /* already released */ }
+            }
+            clear();
+        }
+        function target(g, x, tap) {
+            var f = relative ?
+                (tap ? (x - g.left) / g.width - 0.5 : (g.x - x) / g.width) :
+                (x - g.left) / g.width;
+            return clamp(relative ? g.time + f * g.span * g.rate : f * g.seconds, g.seconds);
+        }
+        surface.onpointerdown = function (e) {
+            var st = state(), rect = surface.getBoundingClientRect();
+            if (!st || gesture || e.button || !rect.width) { return; }
+            try { surface.setPointerCapture(e.pointerId); } catch (_) { return; }
+            gesture = {id: e.pointerId, x: e.clientX, y: e.clientY, left: rect.left,
+                width: rect.width, time: st.time, seconds: st.seconds, span: st.span, rate: st.rate,
+                moved: false};
+            preview(relative ? st.time : target(gesture, e.clientX, false));
+        };
+        surface.onpointermove = function (e) {
+            var g = gesture;
+            if (!g || g.id !== e.pointerId) { return; }
+            var dx = Math.abs(e.clientX - g.x), dy = Math.abs(e.clientY - g.y);
+            // A vertical scroll in Controls must not accidentally seek.
+            if (!g.moved && dy > 8 && dy > dx) { cancel(); return; }
+            if (dx >= 4) { g.moved = true; }
+            if (g.moved) { preview(target(g, e.clientX, false)); }
+        };
+        surface.onpointerup = function (e) {
+            var g = gesture;
+            if (!g || g.id !== e.pointerId) { return; }
+            var dx = Math.abs(e.clientX - g.x), dy = Math.abs(e.clientY - g.y);
+            if (!g.moved && dy > 8 && dy > dx) { cancel(); return; }
+            var value = target(g, e.clientX, !(g.moved || dx >= 4));
+            cancel();
+            if (state()) { commit(value); }
+        };
+        surface.onpointercancel = surface.onlostpointercapture = function (e) {
+            if (gesture && gesture.id === e.pointerId) { cancel(); }
+        };
+        surface.onkeydown = function (e) {
+            var st = state();
+            if (!st) { return; }
+            var value = st.time, step = e.shiftKey ? 1 : 0.1;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { value += step; }
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { value -= step; }
+            else if (e.key === 'Home') { value = 0; }
+            else if (e.key === 'End') { value = st.seconds; }
+            else if (e.key === 'Escape') { cancel(); return; }
+            else { return; }
+            e.preventDefault(); cancel(); commit(clamp(value, st.seconds));
+        };
+        surface.oncontextmenu = function (e) { e.preventDefault(); };
+        surface.onblur = cancel;
+        return cancel;
+    }
+
+    function cueStore(warn) {
+        var db, cache = Object.create(null), closed = false;
+        function open() {
+            return new Promise(function (resolve, reject) {
+                var req = indexedDB.open('jamstash-dj', 1);
+                req.onupgradeneeded = function () { req.result.createObjectStore('tracks'); };
+                req.onerror = req.onblocked = reject;
+                req.onsuccess = function () {
+                    db = req.result;
+                    if (closed) { db.close(); }
+                    resolve();
+                };
+            });
+        }
+        var ready = open().catch(warn);
+        return {
+            read: function (key, done) {
+                ready.then(function () {
+                    if (closed) { return; }
+                    if (!db || cache[key]) { done(cache[key]); return; }
+                    var req = db.transaction('tracks').objectStore('tracks').get(key);
+                    req.onsuccess = function () { done(cache[key] || req.result); };
+                    req.onerror = function () { warn(); done(); };
+                }).catch(function () { warn(); done(); });
+            },
+            write: function (key, marks) {
+                cache[key] = marks;
+                if (!db) { return; }
+                try {
+                    var tx = db.transaction('tracks', 'readwrite');
+                    tx.onabort = warn;
+                    tx.objectStore('tracks').put(marks, key);
+                } catch (_) { warn(); }
+            },
+            close: function () { closed = true; if (db) { db.close(); } }
+        };
+    }
+
+    function deckHTML(side) {
+        return '<section aria-label="Deck ' + side + '">' +
+            '<div><strong>DECK ' + side + '</strong><select class="tracks" aria-label="Queue"></select>' +
+            '<button class="load">Load ' + side + '</button></div>' +
+            '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
+            '<div class="dj-engine-row"><label>Engine (next Load) <select class="dj-engine">' +
+            '<option value="stream">Stream</option><option value="local">Preload (native)</option>' +
+            '<option value="pcm">PCM 24 kHz (Eco)</option>' +
+            '<option value="pcm-hq">PCM 44.1 kHz</option></select></label><small class="dj-engine-now">Stream</small></div>' +
+            '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
+            '<div class="dj-wave" role="slider" tabindex="-1" aria-label="Track position" title="Tap or drag to seek; release to apply">' +
+            '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
+            '<i class="dj-flag" hidden>C</i><i class="dj-flag" hidden>1</i><i class="dj-flag" hidden>2</i>' +
+            '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i><span class="dj-seek-target" hidden></span></div>' +
+            '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
+            '<button class="dj-use" hidden>Use BPM</button><button class="dj-scan">Scan</button></div>' +
+            '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
+            '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
+            '<button class="hold">CUE</button><span class="mark"></span></div>' +
+            '<div><button class="pad">1</button><button class="pad">2</button>' +
+            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
+            '<div><label>Original BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
+            '<button class="dj-half" aria-label="Halve original BPM">÷2</button>' +
+            '<button class="dj-double" aria-label="Double original BPM">×2</button>' +
+            '<button class="tap">Tap</button><button class="sync">Sync</button></div>' +
+            '<div><output class="percent"></output><select class="span" aria-label="Pitch range">' +
+            '<option value="6">±6%</option><option value="8" selected>±8%</option>' +
+            '<option value="10">±10%</option><option value="16">±16%</option></select>' +
+            '<label><input type="checkbox" checked class="lock"> Key lock</label></div>' +
+            '<input type="range" aria-label="Pitch" class="pitch" min="-8" max="8" step="0.01" value="0">' +
+            '<div><button class="minus">Bend −</button><button class="reset">Reset</button><button class="plus">Bend +</button></div>' +
+            '</fieldset><label>Level <input type="range" class="level" value="85"></label></section>';
+    }
+
+    function performanceDeck(side) {
+        return '<article class="mx-' + side + '" aria-label="Deck ' + side + '">' +
+            '<div class="mx-top"><div class="mx-load"></div>' +
+            '<div class="mx-track"><span class="mx-left"></span></div>' +
+            '<div class="mx-overview"></div><div class="mx-alert"></div></div>' +
+            '<div class="mx-side"><div class="mx-dial"><span class="mx-clock"></span></div>' +
+            '<div class="mx-fader"></div></div>' +
+            '<div class="mx-sync"></div><div class="mx-bend"></div>' +
+            '<div class="mx-cue"></div><div class="mx-play"></div>' +
+            '<div class="mx-scope" role="slider" tabindex="-1" aria-label="Fine seek" title="Drag the waveform to adjust position; release to apply"><canvas width="1200" height="164"></canvas>' +
+            '<span class="mx-badge">' + side + '</span><span class="mx-note"></span><span class="dj-seek-target" hidden></span></div>' +
+            '</article>';
+    }
+
+    // One set of physical controls. Placeholders retain the original order,
+    // values, event handlers and pointer bindings in the detailed view.
+    function slot(node, destination) {
+        var home = node.parentNode, marker = document.createElement('span');
+        marker.hidden = true;
+        home.insertBefore(marker, node);
+        return function (active) {
+            if (active) { destination.appendChild(node); }
+            else { home.insertBefore(node, marker); }
+        };
+    }
+
+    // Alternative engines are selected before Load; never swap a playing deck.
+    // Serial jobs reserve stereo bytes, then charge the actual decoded size until unload.
+    var localTail = Promise.resolve(), pcmUsed = 0;
+    var compressedLimit = 40 * 1048576, pcmLimit = 192 * 1048576;
+    function localBytes(response, job) {
+        if (!response.ok || response.status === 206) { throw Error('Full stream unavailable'); }
+        if (Number(response.headers.get('content-length')) > compressedLimit) { throw Error('File exceeds 40 MiB'); }
+        if (!response.body || !response.body.getReader) { throw Error('Streaming fetch unavailable'); }
+        var reader = response.body.getReader(), chunks = [], bytes = 0;
+        function next() {
+            return reader.read().then(function (item) {
+                if (job.cancelled) { throw Error('Cancelled'); }
+                if (item.done) { return new Blob(chunks, {type: response.headers.get('content-type') || ''}); }
+                bytes += item.value.byteLength;
+                if (bytes > compressedLimit) { job.controller.abort(); throw Error('File exceeds 40 MiB'); }
+                chunks.push(item.value);
+                job.progress('Preloading ' + (bytes / 1048576).toFixed(1) + ' MiB');
+                return next();
+            });
+        }
+        return next();
+    }
+
+    // Key Lock is optional. Initialization must never replace the shared
+    // AudioContext or touch a deck's source/buffer. All retries start idle.
+    var keyLockName = 'jamstash-keylock-0211';
+    function keyLockSupport(ctx, changed, canInit) {
+        var closed = false, busy = false, controller;
+        var maxAttempts = 4;
+        var support = {ready: false, state: 'Not checked', attempts: 0, secure: false,
+            api: '', route: '', path: '', http: '', resume: '', error: '', runtime: ''};
+        function describe(err) {
+            return (err && (err.name || 'Error') + ': ' + (err.message || '') || 'Unknown error')
+                .replace(/https?:\/\/[^\s]+/g, '[URL]').replace(/[\r\n]/g, ' ').slice(0, 220);
+        }
+        function signal() { if (!closed) { changed(); } }
+        function bounded(promise, ms, label, abort) {
+            return new Promise(function (resolve, reject) {
+                var timer = setTimeout(function () {
+                    if (abort) { abort(); }
+                    var err = Error(label + ' timed out'); err.name = 'TimeoutError'; reject(err);
+                }, ms);
+                Promise.resolve(promise).then(function (value) {
+                    clearTimeout(timer); resolve(value);
+                }, function (err) { clearTimeout(timer); reject(err); });
+            });
+        }
+        function capabilities() {
+            support.secure = window.isSecureContext === true;
+            try {
+                support.api = !ctx.audioWorklet ? 'audioWorklet missing' :
+                    typeof window.AudioWorkletNode !== 'function' ? 'AudioWorkletNode missing' :
+                    typeof ctx.audioWorklet.addModule !== 'function' ? 'addModule missing' : 'Available';
+            } catch (err) { support.api = describe(err); }
+            return support.secure && support.api === 'Available';
+        }
+        function probe() {
+            // No audio graph connection or PCM allocation. Verify the versioned
+            // processor is registered and the speed parameter is exposed.
+            var node;
+            try {
+                node = new window.AudioWorkletNode(ctx, keyLockName, {
+                    outputChannelCount: [2], processorOptions: {probe: true}
+                });
+                if (!node.parameters.get('speed') || !node.parameters.get('armed')) { throw Error('Worklet parameters missing'); }
+            } finally {
+                if (node) { node.disconnect(); node.port.close(); }
+            }
+        }
+        function load(url, label) {
+            if (closed || !canInit()) { return Promise.reject(Error('Pause both decks before loading Key Lock')); }
+            support.route = label; support.path = url.pathname + url.search; signal();
+            try {
+                // The canonical fallback also uses the standard default
+                // credentials mode (same-origin), without the options object.
+                var request = label === 'Canonical URL' ? ctx.audioWorklet.addModule(url.href) :
+                    ctx.audioWorklet.addModule(url.href, {credentials: 'same-origin'});
+                return bounded(request,
+                    6000, 'addModule').then(function () {
+                        if (!closed) {
+                            try { probe(); }
+                            catch (err) { throw Error('Worklet node: ' + describe(err)); }
+                        }
+                    });
+            } catch (err) { return Promise.reject(err); }
+        }
+        function checkHTTP(url) {
+            // GET, not HEAD: distinguish a missing script, redirect/login page
+            // and unexpected MIME from an opaque Worklet rejection.
+            if (closed) { return Promise.resolve(false); }
+            controller = new AbortController();
+            var local = controller;
+            return bounded(Promise.resolve().then(function () {
+                return fetch(url.href, {credentials: 'same-origin', cache: 'no-store',
+                    redirect: 'error', signal: local.signal});
+            }), 4000, 'Module GET', function () { local.abort(); }).then(function (response) {
+                var mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+                support.http = 'HTTP ' + response.status + ' · ' + (mime || 'no MIME');
+                if (response.body) { response.body.cancel().catch(function () {}); }
+                return response.ok && !response.redirected &&
+                    /^(application|text)\/(x-)?(java|ecma)script$/.test(mime);
+            }, function (err) { support.http = describe(err); return false; }).then(function (ok) {
+                if (controller === local) { controller = null; }
+                signal(); return ok;
+            });
+        }
+        support.canRetry = function () {
+            return !closed && !busy && (!support.ready || !!support.runtime) &&
+                support.attempts < maxAttempts && canInit();
+        };
+        support.initialize = function () {
+            if (!support.canRetry()) { return Promise.resolve(false); }
+            busy = true; support.attempts++; support.ready = false;
+            support.state = 'Initializing';
+            support.error = support.http = support.resume = support.route = support.path = '';
+            var available = capabilities(); signal();
+            function finish(ok, err) {
+                if (closed) { return false; }
+                busy = false; support.ready = ok;
+                support.state = ok ? 'Ready' : 'Failed';
+                support.error = ok ? '' : describe(err);
+                if (ok) { support.runtime = ''; }
+                signal(); return ok;
+            }
+            if (!available) {
+                return Promise.resolve(finish(false, Error(support.secure ? support.api : 'Secure Context required')));
+            }
+            var plain, versioned;
+            try {
+                plain = new URL('player/dj-keylock.js', document.baseURI);
+                if (plain.origin !== location.origin) { throw Error('Worklet must be same-origin'); }
+                versioned = new URL(plain.href);
+                versioned.searchParams.set('v', '0211');
+                if (support.attempts > 1) {
+                    versioned.searchParams.set('retry', String(support.attempts) + '-' + Date.now());
+                }
+            } catch (err) { return Promise.resolve(finish(false, err)); }
+            // Called synchronously from opening DJ or the Retry button. Safari
+            // may keep a new context suspended until a user gesture. Never
+            // suspend/close an existing context and never wait indefinitely.
+            var resumed = Promise.resolve();
+            if (ctx.state !== 'running') {
+                try {
+                    resumed = bounded(ctx.resume(), 800, 'AudioContext.resume').then(function () {
+                        support.resume = 'resume resolved';
+                    }, function (err) { support.resume = describe(err); });
+                } catch (err) { support.resume = describe(err); }
+            } else { support.resume = 'already running'; }
+            return resumed.then(function () {
+                if (closed) { throw Error('DJ closed'); }
+                if (!canInit()) { throw Error('Pause both decks before loading Key Lock'); }
+                // A previous timed-out load could have registered its processor
+                // after the timeout. Probe first rather than registering twice.
+                if (support.attempts > 1) {
+                    try { probe(); support.route = 'Already registered'; return; }
+                    catch (_) { /* not registered yet */ }
+                }
+                return load(versioned, 'Versioned URL').catch(function (first) {
+                    support.error = describe(first); signal();
+                    if (closed) { throw first; }
+                    return checkHTTP(versioned).then(function (valid) {
+                        // Try the canonical URL if query-string loading failed.
+                        // Do not overlap a timed-out load automatically; manual
+                        // retry uses a fresh URL and the module is idempotent.
+                        if (!valid || closed || !canInit() || first.name === 'TimeoutError') { throw first; }
+                        try { probe(); support.route = 'Already registered'; return; }
+                        catch (_) { /* try canonical path */ }
+                        return load(plain, 'Canonical URL').catch(function (second) {
+                            throw Error(describe(first) + ' / retry: ' + describe(second));
+                        });
+                    });
+                });
+            }).then(function () { return finish(true); }, function (err) { return finish(false, err); });
+        };
+        support.reportError = function (err) { support.runtime = describe(err); signal(); };
+        support.details = function () {
+            return 'Secure Context: ' + (support.secure ? 'Yes' : 'No') + ' · API: ' + (support.api || 'Checking') +
+                ' · Module: ' + support.state + ' · AudioContext: ' + ctx.state + ' / ' + ctx.sampleRate + ' Hz' +
+                ' · Attempts: ' + support.attempts + '/' + maxAttempts +
+                (support.route ? ' · ' + support.route : '') + (support.path ? ' · ' + support.path : '') +
+                (support.resume ? ' · ' + support.resume : '') +
+                (support.http ? ' · ' + support.http : '') + (support.error ? ' · ' + support.error : '') +
+                (support.runtime ? ' · Processor: ' + support.runtime : '') +
+                (support.attempts >= maxAttempts && (!support.ready || support.runtime) ? ' · Exit DJ and reopen to retry' : '');
+        };
+        support.close = function () { closed = true; if (controller) { controller.abort(); } };
+        return support;
+    }
+
+    function deckAudio(ctx, gain, support) {
+        var processor, envelope, retired, standby, preparing = false, useLock = false;
+        var latency, latencyTimer;
+        function disposeLock(node) {
+            if (!node) { return; }
+            node.onprocessorerror = null;
+            try { node.port.onmessage = null; node.port.postMessage(null); node.port.close(); } catch (_) { /* already failed */ }
+            try { node.disconnect(); } catch (_) { /* already disconnected */ }
+        }
+        function disconnectLock() {
+            disposeLock(processor); processor = null;
+        }
+        function clearRetired() {
+            if (retired) { retired(true); }
+        }
+        var native = new Audio(), media = ctx.createMediaElementSource(native);
+        native.crossOrigin = 'anonymous'; native.preload = 'metadata';
+        media.connect(gain);
+        var lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
+            return name in native;
+        })[0];
+        var api = {}, mode = 'stream', url = '', objectUrl, job, problem, loading = false;
+        var buffer, source, offset = 0, anchor = 0, speed = 1, ended = false, timer;
+        var rateWrites = 0, lockWrites = 0;
+        function emit(name) { if (api['on' + name]) { api['on' + name](); } }
+        ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
+            'waiting','playing','seeked'].forEach(function (name) {
+            native['on' + name] = function () {
+                if (mode !== 'pcm' && !loading && url && (name !== 'error' || native.error)) { emit(name); }
+            };
+        });
+        // A startup measurement is scoped to one request/source. JS clock
+        // observation and Worklet acknowledgement are not speaker latency.
+        function stopLatency(reason) {
+            clearInterval(latencyTimer); latencyTimer = null;
+            if (latency && latency.clock == null) { latency.clock = reason; }
+            if (latency && latency.dsp === 'pending') { latency.dsp = reason; }
+        }
+        function measureStart(requestAt, warm, locked, initialized, node, at) {
+            stopLatency('cancelled');
+            var record = latency = {warm: warm, initialized: initialized, scheduled: Math.max(0, inputTime() - requestAt),
+                clock: null, dsp: locked ? 'pending' : 'n/a', request: requestAt};
+            var until = inputTime() + 2000;
+            latencyTimer = setInterval(function () {
+                if (latency !== record || source !== node) { return; }
+                var now = inputTime();
+                if (record.clock == null && ctx.currentTime > at) { record.clock = Math.max(0, now - requestAt); }
+                if (record.clock != null && record.dsp !== 'pending') {
+                    clearInterval(latencyTimer); latencyTimer = null;
+                } else if (now >= until) { stopLatency('timeout'); }
+            }, 16);
+        }
+        function latencyText(value) { return typeof value === 'number' ? Math.round(value) + 'ms' : value == null ? 'pending' : value; }
+        api.latencySummary = function () {
+            var ready = standby ? (standby.processor ? 'standby lock' + (standby.initialized ? '' : ' init') : 'standby PCM') : '';
+            if (!latency) { return ready || '—'; }
+            return (ready ? ready + ' · ' : '') + (latency.warm ? (latency.initialized ? 'warm' : 'warm/init') : 'cold') +
+                ' · start ' + latencyText(latency.scheduled) + ' · clock ' + latencyText(latency.clock) +
+                ' · DSP ' + latencyText(latency.dsp);
+        };
+        function pcmTime(at) {
+            var now = at == null ? ctx.currentTime : at;
+            return buffer ? Math.min(buffer.duration, Math.max(0, offset + (source ? (now - anchor) * speed : 0))) : 0;
+        }
+        function detach(soft) {
+            clearInterval(timer); timer = null;
+            stopLatency('cancelled');
+            clearRetired();
+            if (!source) { return; }
+            var node = source, oldProcessor = processor, oldEnvelope = envelope;
+            source = processor = envelope = null; node.onended = null;
+            if (oldProcessor) { oldProcessor.onprocessorerror = null; }
+            function dispose() {
+                node.onended = null; node.disconnect();
+                disposeLock(oldProcessor);
+                if (oldEnvelope) { oldEnvelope.disconnect(); }
+            }
+            // At most one retiring voice per deck; no second decoded buffer.
+            if (soft && oldEnvelope && ctx.state === 'running') {
+                var now = ctx.currentTime, end = now + 0.008, timeout;
+                try {
+                    oldEnvelope.gain.cancelScheduledValues(now);
+                    oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now);
+                    oldEnvelope.gain.linearRampToValueAtTime(0, end);
+                    var finish = function (force) {
+                        if (retired !== finish) { return; }
+                        retired = null; clearTimeout(timeout);
+                        if (force) { try { node.stop(); } catch (_) { /* ended */ } }
+                        dispose();
+                    };
+                    retired = finish;
+                    node.onended = function () { finish(false); };
+                    node.stop(end);
+                    // A suspended/interrupted context must not retain a voice.
+                    timeout = setTimeout(function () { finish(true); }, 80);
+                    return;
+                } catch (_) { retired = null; clearTimeout(timeout); node.onended = null; }
+            }
+            try { node.stop(); } catch (_) { /* already ended */ }
+            dispose();
+        }
+        function disposeVoice(voice) {
+            if (!voice) { return; }
+            voice.node.onended = null;
+            voice.node.disconnect();
+            disposeLock(voice.processor);
+            voice.envelope.disconnect();
+        }
+        function clearStandby() {
+            var old = standby; standby = null;
+            // An unused AudioBufferSourceNode has never been started.
+            // Disconnect it without stop(), and let the graph release it.
+            disposeVoice(old);
+        }
+        function buildVoice() {
+            var node = ctx.createBufferSource(), voice;
+            node.buffer = buffer;
+            // One shared AudioBuffer reference; the standby is never started.
+            // Each voice has its own envelope so the peer and mixer are untouched.
+            var env;
+            try { env = new window.GainNode(ctx); }
+            catch (_) { env = ctx.createGain(); }
+            voice = {node: node, envelope: env, processor: null, initialized: false};
+            try {
+                env.connect(gain);
+                if (useLock && api.lockSupported) {
+                    try {
+                        var lock = new window.AudioWorkletNode(ctx, keyLockName, {
+                            outputChannelCount: [2], parameterData: {speed: speed, armed: 0}
+                        });
+                        voice.processor = lock;
+                        lock.onprocessorerror = function () {
+                            if (standby !== voice && source !== node) { return; }
+                            node.disconnect(); disposeLock(voice.processor); voice.processor = null;
+                            if (source === node) { processor = null; }
+                            node.connect(env); useLock = false;
+                            if (source === node && latency && latency.dsp === 'pending') { latency.dsp = 'failed'; }
+                            if (support.reportError) { support.reportError(Error('AudioWorklet processorerror')); }
+                            emit('lockerror');
+                        };
+                        lock.port.onmessage = function (event) {
+                            if (event.data === 'ready') { voice.initialized = true; return; }
+                            if (source === node && latency && latency.dsp === 'pending' &&
+                                event.data === 'rendered') { latency.dsp = Math.max(0, inputTime() - latency.request); }
+                        };
+                        lock.connect(env);
+                    } catch (err) {
+                        disposeLock(voice.processor); voice.processor = null; useLock = false;
+                        if (support.reportError) { support.reportError(err); }
+                        emit('lockerror');
+                    }
+                }
+                node.connect(voice.processor || env);
+                return voice;
+            } catch (err) { disposeVoice(voice); throw err; }
+        }
+        api.prepare = function () {
+            if (preparing || mode !== 'pcm' || loading || problem || !buffer || source) { return false; }
+            var locked = useLock && api.lockSupported;
+            if (standby && !!standby.processor === !!locked) { return true; }
+            clearStandby();
+            // Preparation failure is non-fatal: the normal gesture path can retry.
+            preparing = true;
+            try { standby = buildVoice(); return true; }
+            catch (_) { return false; }
+            finally { preparing = false; }
+        };
+        function launch(soft, requestAt) {
+            if (!buffer || offset >= buffer.duration) { return; }
+            var locked = useLock && api.lockSupported;
+            if (standby && !!standby.processor !== !!locked) { clearStandby(); }
+            var warm = !!standby, voice = standby || buildVoice();
+            standby = null;
+            var node = voice.node;
+            processor = voice.processor; envelope = voice.envelope;
+            anchor = ctx.currentTime;
+            try {
+                if (soft) {
+                    envelope.gain.setValueAtTime(0, anchor);
+                    envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+                }
+                node.playbackRate.setValueAtTime(speed, anchor);
+                if (processor) {
+                    processor.parameters.get('speed').setValueAtTime(speed, anchor);
+                    // The standby processor has not consumed any input. Arm
+                    // it before scheduling the source at the same audio time.
+                    processor.parameters.get('armed').setValueAtTime(1, anchor);
+                }
+                node.onended = function () {
+                    if (source !== node) { return; }
+                    offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
+                };
+                node.start(anchor, offset);
+                source = node;
+            } catch (err) {
+                disposeVoice(voice); processor = envelope = null; clearRetired(); throw err;
+            }
+            if (requestAt != null) { measureStart(requestAt, warm, !!processor, !processor || voice.initialized, node, anchor); }
+            timer = setInterval(function () { emit('timeupdate'); }, 200);
+        }
+        api.play = function (requestAt, cueAt) {
+            if (loading || problem) { return Promise.reject(Error('Audio not ready')); }
+            if (mode !== 'pcm') { return native.play(); }
+            if (!buffer) { return Promise.reject(Error('PCM not ready')); }
+            if (source) { return Promise.resolve(); }
+            // Paused PCM CUE can set its source offset and schedule Play
+            // in one command. No intermediate synchronous UI seek redraw.
+            if (cueAt != null && isFinite(cueAt)) {
+                offset = Math.max(0, Math.min(cueAt, buffer.duration));
+                ended = offset >= buffer.duration;
+            }
+            if (ended || offset >= buffer.duration) { offset = 0; ended = false; }
+            try { launch(false, requestAt == null ? inputTime() : requestAt); emit('play'); emit('playing'); return Promise.resolve(); }
+            catch (err) { return Promise.reject(err); }
+        };
+        api.pause = function () {
+            if (mode !== 'pcm') { native.pause(); return; }
+            if (!source) { clearRetired(); return; }
+            offset = pcmTime(); detach(); emit('timeupdate'); emit('pause');
+        };
+        api.setRate = function (value, lock) {
+            if (!isFinite(value) || value <= 0) { return; }
+            if (mode === 'pcm') {
+                if (!source) {
+                    useLock = !!lock && api.lockSupported;
+                    if (standby && !!standby.processor !== !!useLock) { clearStandby(); }
+                }
+                if (Math.abs(speed - value) < 1e-7) { return; }
+                // Re-anchor before changing the AudioParam. No stop, start, seek,
+                // HTMLMediaElement rate change or pitch-correction reconfiguration.
+                var now = ctx.currentTime, position = pcmTime(now);
+                if (source) { source.playbackRate.setValueAtTime(value, now); }
+                if (processor) { processor.parameters.get('speed').setValueAtTime(value, now); }
+                offset = position; anchor = now; speed = value; rateWrites++;
+                return;
+            }
+            // A Bend must not reconfigure the native pitch correction. BPM edits,
+            // layout changes and unchanged faders must not write playbackRate either.
+            if (lockProp && native[lockProp] !== !!lock) { native[lockProp] = !!lock; lockWrites++; }
+            if (Math.abs(native.playbackRate - value) >= 1e-7) { native.playbackRate = value; rateWrites++; }
+        };
+        function releaseJob(old) {
+            pcmUsed -= old.bytes || 0;
+            old.bytes = 0;
+        }
+        function reserve(local, bytes) {
+            var next = pcmUsed - (local.bytes || 0) + bytes;
+            if (!(bytes > 0) || next > pcmLimit) {
+                throw Error('PCM total exceeds 192 MiB. Try Eco or Stream.');
+            }
+            pcmUsed = next;
+            local.bytes = bytes;
+        }
+        function clear() {
+            var old = job; job = null;
+            if (old) {
+                old.cancelled = true; old.controller.abort();
+                if (old.done) { releaseJob(old); }
+            }
+            loading = true; url = ''; useLock = false; detach(); clearStandby(); latency = null; buffer = null;
+            native.pause(); native.removeAttribute('src'); native.load();
+            if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+            offset = anchor = 0; speed = 1; ended = false; problem = null;
+        }
+        api.loadTrack = function (href, selected, seconds, progress) {
+            clear(); url = href;
+            var pcmRateHz = selected === 'pcm-hq' ? 44100 : 24000;
+            if (selected === 'pcm-hq') { selected = 'pcm'; }
+            mode = selected = selected === 'pcm' || selected === 'local' ? selected : 'stream';
+            rateWrites = lockWrites = 0;
+            if (mode === 'stream') {
+                native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
+            }
+            var local = job = {controller: new AbortController(), progress: progress, cancelled: false, done: false};
+            function valid() { return !local.cancelled && job === local; }
+            function fail(err) {
+                if (!valid()) { return; }
+                local.controller.abort();
+                loading = false;
+                var known = ['Full stream unavailable','File exceeds 40 MiB','Streaming fetch unavailable',
+                    'PCM requires known duration','PCM total exceeds 192 MiB. Try Eco or Stream.','Incomplete stream',
+                    'PCM exceeds stereo / 192 MiB limit','Preload timed out'];
+                problem = known.indexOf(err && err.message) >= 0 ? err.message : 'Preload / decode failed';
+                if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+                emit('error');
+            }
+            progress('Preload queued…');
+            function run() {
+                if (!valid()) { return; }
+                if (selected === 'pcm') {
+                    if (!(seconds > 0) || !isFinite(seconds)) { throw Error('PCM requires known duration'); }
+                    reserve(local, Math.ceil(seconds * pcmRateHz) * 8);
+                }
+                var timedOut = false, timeout = setTimeout(function () { timedOut = true; local.controller.abort(); }, 120000);
+                progress('Preloading full track…');
+                return fetch(href, {signal: local.controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer'})
+                    .then(function (r) { return localBytes(r, local); })
+                    .then(function (blob) {
+                        clearTimeout(timeout);
+                        if (!valid()) { return; }
+                        if (timedOut) { throw Error('Preload timed out'); }
+                        if (selected === 'local') {
+                            objectUrl = URL.createObjectURL(blob);
+                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load(); return;
+                        }
+                        progress('Decoding PCM…');
+                        return blob.arrayBuffer().then(function (bytes) {
+                            if (!valid()) { return; }
+                            var offline = new OfflineAudioContext(2, 1, pcmRateHz);
+                            return offline.decodeAudioData(bytes);
+                        }).then(function (decoded) {
+                            if (!valid()) { return; }
+                            if (!decoded || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > pcmLimit) {
+                                throw Error('PCM exceeds stereo / 192 MiB limit');
+                            }
+                            if (Math.abs(seconds - decoded.duration) > Math.max(2, seconds * 0.02)) { throw Error('Incomplete stream'); }
+                            reserve(local, decoded.length * decoded.numberOfChannels * 4);
+                            buffer = decoded; loading = false; emit('loadedmetadata'); emit('durationchange');
+                        });
+                    }, function (err) {
+                        clearTimeout(timeout); throw timedOut ? Error('Preload timed out') : err;
+                    });
+            }
+            // Serialise the extra downloads / decodes; an aborted decode may
+            // still finish in the browser, so do not overlap it with the next job.
+            localTail = localTail.then(run).catch(fail).then(function () {
+                local.done = true;
+                if (!valid() || !buffer || selected !== 'pcm') { releaseJob(local); }
+            }, function () { local.done = true; releaseJob(local); });
+        };
+        api.destroy = function () { clear(); media.disconnect(); };
+        function property(name, get, set) { Object.defineProperty(api, name, {get: get, set: set}); }
+        property('src', function () { return url; });
+        property('analysisSrc', function () { return buffer || objectUrl || url; });
+        property('pcmInfo', function () {
+            return buffer ? (buffer.sampleRate / 1000) + ' kHz · ' + Math.ceil(job.bytes / 1048576) + ' MiB' : '';
+        });
+        property('mode', function () { return mode; });
+        property('loading', function () { return loading; });
+        property('problem', function () { return problem; });
+        property('lockSupported', function () { return mode === 'pcm' ? !!(support && support.ready) : !!lockProp; });
+        property('rateWrites', function () { return rateWrites; });
+        property('lockWrites', function () { return lockWrites; });
+        property('error', function () { return problem || (mode !== 'pcm' && !loading && native.error); });
+        property('duration', function () { return loading ? NaN : mode === 'pcm' ? (buffer ? buffer.duration : NaN) : native.duration; });
+        property('readyState', function () { return loading ? 0 : mode === 'pcm' ? (buffer ? 4 : 0) : native.readyState; });
+        property('paused', function () { return loading || (mode === 'pcm' ? !source : native.paused); });
+        property('ended', function () { return !loading && (mode === 'pcm' ? ended : native.ended); });
+        property('seeking', function () { return mode !== 'pcm' && native.seeking; });
+        property('playbackRate', function () { return mode === 'pcm' ? speed : native.playbackRate; });
+        property('buffered', function () {
+            return mode === 'pcm' ? {length: buffer ? 1 : 0, start: function () { return 0; },
+                end: function () { return buffer.duration; }} : native.buffered;
+        });
+        api.seekTo = function (value, gentle) {
+            if (!isFinite(value) || loading) { return; }
+            if (mode !== 'pcm') { native.currentTime = value; return; }
+            if (!buffer) { return; }
+            var wasPlaying = !!source;
+            var target = Math.max(0, Math.min(value, buffer.duration));
+            var soft = !!(gentle && wasPlaying && target < buffer.duration && ctx.state === 'running');
+            detach(soft); offset = target; ended = offset >= buffer.duration;
+            emit('seeking');
+            if (wasPlaying && !ended) { launch(soft); }
+            emit('seeked'); emit('timeupdate');
+            if (wasPlaying && ended) { emit('ended'); }
+        };
+        property('currentTime', function () { return mode === 'pcm' ? pcmTime() : native.currentTime; }, function (value) {
+            api.seekTo(value, false);
+        });
+        return api;
+    }
+
+    // Use a separate wall clock, even in Controls. A long JS callback gap is
+    // not proof of an audio stall; count only observed lack of media progress.
+    function playbackProbe() {
+        var last, since, count = 0, max = 0, counted = false;
+        function resetSample() { last = since = null; counted = false; }
+        return {reset: function () { count = max = 0; resetSample(); }, interrupt: resetSample,
+            sample: function (t, mediaTime, running) {
+                if (!running || !isFinite(mediaTime)) { resetSample(); return; }
+                if (last == null || Math.abs(mediaTime - last) >= 0.005) {
+                    last = mediaTime; since = t; counted = false; return;
+                }
+                var gap = t - since;
+                if (gap >= 350) {
+                    if (!counted) { count++; counted = true; }
+                    max = Math.max(max, gap);
+                }
+            }, summary: function () { return 'stall ' + count + '/' + Math.round(max) + 'ms'; }};
+    }
+
+    // Cache in source-time coordinates. Changes to pitch and zoom only
+    // change the destination rectangle, never the envelope or audio clock.
+    function scopePainter(host, index, audio, smooth, clock) {
+        var canvas = host.querySelector('canvas'), pen = canvas.getContext('2d');
+        var note = host.querySelector('.mx-note'), samples, last, rate, zoom;
+        var size = 512, tiles = [], height = 164;
+        function tile(number) {
+            var slot = number % 6, item = tiles[slot];
+            if (!item) {
+                var image = document.createElement('canvas');
+                image.width = size; image.height = height;
+                item = tiles[slot] = {image: image, ctx: image.getContext('2d')};
+                var gradient = item.ctx.createLinearGradient(0, 0, 0, height);
+                gradient.addColorStop(0, index ? '#ff914d' : '#16b4ca');
+                gradient.addColorStop(0.5, index ? '#ffe5b7' : '#aafaff');
+                gradient.addColorStop(1, index ? '#ff914d' : '#16b4ca');
+                item.ctx.fillStyle = gradient;
+            }
+            if (item.number !== number) {
+                item.number = number;
+                item.ctx.clearRect(0, 0, size, height);
+                var offset = number * size;
+                for (var x = 0; x < size && offset + x < samples.length; x++) {
+                    var h = Math.max(1, Math.round(samples[offset + x] * (height - 8) / 255));
+                    item.ctx.fillRect(x, Math.floor((height - h) / 2), 1, h);
+                }
+            }
+            return item.image;
+        }
+        var motion, baseWidth, wide = false;
+        function cancel() {
+            if (motion) { motion.cancel(); motion = null; }
+        }
+        function paint(marks, span, forced, target) {
+            var now = target == null ? audio.currentTime || 0 : target, data = marks && marks.analysis;
+            var source = data && (data.detail || data.peaks);
+            if (source !== samples) {
+                samples = source;
+                tiles.forEach(function (t) { t.number = -1; });
+                forced = true;
+            }
+            // Prepaint another half-window. Let the browser move the layer
+            // between audio-clock checks, including short main-thread gaps.
+            var moving = !!(target == null && wide && samples && !audio.paused && !audio.ended &&
+                !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting &&
+                !(clock && audio.mode === 'pcm' && clock.held()));
+            if (!forced && zoom === span && rate === audio.playbackRate) {
+                if (moving && motion) {
+                    var elapsed = (now - last) / rate;
+                    if (elapsed >= 0 && elapsed < span * 0.35 &&
+                        Math.abs(elapsed - motion.currentTime / 1000) < 0.055) { return; }
+                } else if (!moving && !motion && now === last) { return; }
+            }
+            cancel();
+            last = now; zoom = span; rate = audio.playbackRate;
+            var message = !data ? (marks ? 'Analysis · Controls' : 'Load a track') :
+                data.detail ? '' : 'Rescan for detail';
+            if (note.textContent !== message) { note.textContent = message; }
+            var w = canvas.width, h = canvas.height;
+            pen.clearRect(0, 0, w, h);
+            if (!samples || !samples.length || !data.seconds) { return; }
+            var start = now - span * rate / 2, hz = samples.length / data.seconds;
+            var scale = (baseWidth || w) / (span * rate), px = scale / hz;
+            var first = Math.max(0, Math.floor(start * hz / size));
+            var end = Math.min(samples.length, (start + w / scale) * hz);
+            // Adjacent tiles share rounded edges, avoiding translucent seams.
+            for (var n = first; n * size < end; n++) {
+                var left = Math.round((n * size - start * hz) * px);
+                var right = Math.round(((n + 1) * size - start * hz) * px);
+                pen.drawImage(tile(n), left, 0, right - left, h);
+            }
+            pen.fillStyle = '#ffe179';
+            function line(time) {
+                if (time != null) { pen.fillRect((time - start) * scale, 0, 2, h); }
+            }
+            line(marks.cue);
+            marks.hot.forEach(line);
+            if (moving) {
+                motion = canvas.animate([
+                    {transform: 'translate3d(0,0,0)'},
+                    {transform: 'translate3d(-33.333333%,0,0)'}
+                ], {duration: span * 500, easing: 'linear', fill: 'forwards'});
+            }
+        }
+        paint.cancel = cancel;
+        paint.size = function (width, heightPx) {
+            cancel();
+            wide = !!(smooth && smooth.checked && canvas.animate);
+            baseWidth = width;
+            var actual = wide ? Math.round(width * 1.5) : width;
+            canvas.style.width = wide ? '150%' : '100%';
+            if (canvas.width !== actual) { canvas.width = actual; }
+            if (canvas.height !== heightPx) { canvas.height = heightPx; }
+            last = null;
+        };
+        return paint;
+    }
+
+    // One wall-clock scheduler for both decks. Sample even skipped rAF
+    // callbacks so Auto can recover when the display cadence improves.
+    function frameClock(draw, report) {
+        var id = null, mode = 'auto', target = 60, slow = 0, fast = 0;
+        var start, next, previous, callbacks, count, cost, gaps, longest = 0;
+        function reset(t) {
+            start = t; previous = t; next = t;
+            callbacks = count = cost = gaps = 0;
+        }
+        function tick(t) {
+            id = null;
+            if (document.hidden) { start = null; return; }
+            if (start == null) { reset(t); }
+            if (t - previous > 50) { gaps++; }
+            longest = Math.max(longest, t - previous);
+            previous = t; callbacks++;
+            if (t >= next - 1) {
+                var before = performance.now();
+                if (!draw()) { start = null; return; }
+                cost += performance.now() - before;
+                count++;
+                var interval = 1000 / target;
+                next += interval;
+                if (next <= t) { next = t + interval; }
+            }
+            var elapsed = t - start;
+            if (elapsed >= 1000 && count) {
+                var mean = cost / count, fps = callbacks * 1000 / elapsed;
+                report(count * 1000 / elapsed, mean, gaps, target, longest);
+                if (mode === 'auto') {
+                    slow = fps < 48 || mean > 10 ? slow + 1 : 0;
+                    fast = fps >= 55 && mean < 6 ? fast + 1 : 0;
+                    if (slow >= 2) { target = 30; }
+                    if (fast >= 5) { target = 60; }
+                }
+                var due = next;
+                reset(t); next = due;
+            }
+            wake();
+        }
+        function wake() {
+            if (id == null && !document.hidden && window.requestAnimationFrame) {
+                id = window.requestAnimationFrame(tick);
+            }
+        }
+        function stop() {
+            if (id != null) { window.cancelAnimationFrame(id); }
+            id = start = null;
+            slow = fast = 0;
+        }
+        return {wake: wake, stop: stop, select: function (value) {
+            stop(); longest = 0; mode = value; target = value === '30' ? 30 : 60; wake();
+        }};
+    }
+
+    // One clock per mixer. A source can be scheduled and state can read
+    // "running" even while the audio hardware clock is stationary.
+    function pcmClock(ctx, notify) {
+        var last, since, samples, tried, busy = false, held = false, attempts = 0;
+        var closed = false, timer, primed = false, warm;
+        function silence() {
+            if (warm) { warm.disconnect(); warm = null; }
+        }
+        function resume() {
+            if (closed || ctx.state === 'closed') { return; }
+            // iOS may leave resume pending until the next gesture. Verify
+            // progress independently, never treat promise resolution as audio.
+            try { ctx.resume().catch(function () {}); } catch (_) { /* retry on tap */ }
+        }
+        function prime() {
+            if (primed) { return; }
+            primed = true;
+            try {
+                warm = ctx.createBufferSource();
+                warm.buffer = ctx.createBuffer(1, 128, ctx.sampleRate);
+                warm.connect(ctx.destination);
+                warm.onended = silence;
+                warm.start();
+            } catch (_) { silence(); }
+        }
+        function reset() {
+            last = null; held = false; tried = false; samples = 0;
+            notify(false);
+        }
+        function check(t) {
+            last = ctx.currentTime; since = t; samples = 0; held = true;
+        }
+        function recover(t) {
+            if (closed || busy || last == null || ctx.state === 'closed') { return; }
+            if (ctx.currentTime !== last) { sample(t); return; }
+            var cycle = ++attempts;
+            tried = true; busy = true;
+            notify(false);
+            function restart() {
+                if (!busy || closed || cycle !== attempts) { return; }
+                clearTimeout(timer); busy = false;
+                resume();
+            }
+            if (ctx.state !== 'running') { restart(); return; }
+            // Bound even a hung suspend. Do not replace the context, buffers
+            // or scheduled sources. Both decks keep their existing anchors.
+            timer = setTimeout(restart, 700);
+            try { ctx.suspend().then(restart, restart); } catch (_) { restart(); }
+        }
+        function sample(t) {
+            if (closed) { return; }
+            if (last == null) { check(t); return; }
+            if (ctx.currentTime !== last) {
+                if (held) { notify(false); }
+                check(t); held = false; tried = false;
+                return;
+            }
+            samples++;
+            if (t - since >= 150) { held = true; }
+            if (samples < 4 || t - since < 800 || busy) { return; }
+            if (!tried) { recover(t); }
+            else { notify(true); }
+        }
+        return {
+            warmUp: function () { resume(); prime(); },
+            start: function (t) {
+                if (last == null) { check(t); }
+                resume(); prime();
+            },
+            sample: sample, reset: reset, recover: recover,
+            held: function () { return held; },
+            summary: function () {
+                return ctx.currentTime.toFixed(2) + 's' + (held ? ' held' : '') + ' · retries ' + attempts;
+            },
+            close: function () { closed = true; clearTimeout(timer); silence(); }
+        };
+    }
+
+    function mixer(dialog, player, settings, ctx) {
+        var master = ctx.createGain(), decks = [], releases = [], closed = false;
+        master.connect(ctx.destination);
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.11</b>' +
+            '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+            '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
+            '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
+            '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
+            '<aside role="status"></aside>' +
+            '<div class="mx-options"><label>Wave FPS <select class="mx-limit">' +
+            '<option value="auto">Auto</option><option>60</option><option>30</option></select></label>' +
+            '<label><input type="checkbox" class="mx-smooth" checked> Smooth scroll</label>' +
+            '<label><input type="checkbox" class="mx-stats"> Monitor</label>' +
+            '<label><input type="checkbox" class="mx-defer"> Defer new scans during playback</label></div>' +
+            '<div class="mx-keylock-panel"><span class="mx-keylock-state" role="status">Key Lock: Checking</span>' +
+            '<button class="mx-keylock-retry" disabled>Retry Key Lock</button>' +
+            '<small class="mx-keylock-details"></small></div>' +
+            '<div class="mx-diagnostics" hidden><span class="mx-summary"></span>' +
+            '<span class="mx-stat-lock"></span>' +
+            '<span class="mx-stat-a"></span><span class="mx-stat-b"></span></div><main>' + deckHTML('A') + deckHTML('B') +
+            '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
+            '<label>Master <input type="range" class="master" value="70"></label></footer>';
+        var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
+        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode');
+        var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
+        var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
+        var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
+        var smooth = dialog.querySelector('.mx-smooth');
+        smooth.disabled = !stage.querySelector('canvas').animate;
+        smooth.checked = !smooth.disabled;
+        smooth.onchange = resize;
+        var stats = dialog.querySelector('.mx-stats'), limit = dialog.querySelector('.mx-limit');
+        var defer = dialog.querySelector('.mx-defer'), summary = dialog.querySelector('.mx-summary');
+        var diagnostics = dialog.querySelector('.mx-diagnostics'), observer;
+        var retry = dialog.querySelector('.mx-recover'), title = dialog.querySelector('header b');
+        var klRetry = dialog.querySelector('.mx-keylock-retry'), klState = dialog.querySelector('.mx-keylock-state');
+        var klDetails = dialog.querySelector('.mx-keylock-details'), klMonitor = dialog.querySelector('.mx-stat-lock');
+        var supportWasReady = false;
+        var support = keyLockSupport(ctx, function () {
+            var changed = supportWasReady !== support.ready; supportWasReady = support.ready;
+            decks.forEach(function (d) { d.engineStatus(); if (changed) { d.preparePaused(); } });
+            lockStatus();
+        }, function () { return !decks.some(function (d) { return d.running(); }); });
+        function lockStatus() {
+            if (closed) { return; }
+            var playing = decks.some(function (d) { return d.running(); });
+            var label = 'Key Lock: ' + support.state + (support.runtime ? ' · processor error' : '');
+            var detail = support.details();
+            if ((!support.ready || support.runtime) && playing) { detail += ' · Pause both decks to retry'; }
+            if (klState.textContent !== label) { klState.textContent = label; }
+            if (klDetails.textContent !== detail) { klDetails.textContent = detail; }
+            if (klMonitor.textContent !== label) { klMonitor.textContent = label; }
+            klRetry.disabled = !support.canRetry();
+        }
+        klRetry.onclick = function () { support.initialize(); };
+        var clockGuard = pcmClock(ctx, function (show) {
+            if (retry.hidden === show) { retry.hidden = !show; title.hidden = show; }
+        });
+        function pcmActive() { return decks.some(function (d) { return d.pcmRunning(); }); }
+        retry.onclick = function () {
+            if (pcmActive() && !document.hidden) { clockGuard.recover(performance.now()); }
+        };
+        var clockLoop = frameClock(function () {
+            if (!active) { return false; }
+            var playing = false;
+            decks.forEach(function (d) {
+                if (d.running()) { d.position(); playing = true; }
+            });
+            return playing;
+        }, function (fps, mean, gaps, target, longest) {
+            if (!stats.checked || !active) { return; }
+            summary.textContent = fps.toFixed(1) + '/' + target + ' fps · JS ' +
+                mean.toFixed(2) + ' ms · >50 ms: ' + gaps + ' · max ' + Math.round(longest) + ' ms' + ' / ctx ' + ctx.state + ' ' + clockGuard.summary();
+            decks.forEach(function (d) { d.report(); });
+        });
+        function monitor() {
+            diagnostics.hidden = !stats.checked;
+            if (!summary.textContent || !stats.checked) { summary.textContent = 'Mix · — fps'; }
+            decks.forEach(function (d) { d.report(); });
+            lockStatus();
+        }
+        stats.onchange = monitor;
+        limit.onchange = function () { clockLoop.select(limit.value); monitor(); };
+        function resumeScans() {
+            if (!closed && !(defer.checked && decks.some(function (d) { return d.running(); }))) {
+                decks.forEach(function (d) { d.resumeScan(); });
+            }
+        }
+        defer.onchange = resumeScans;
+        function resize() {
+            if (closed) { return; }
+            decks.forEach(function (d) { if (active) { d.resize(); } else { d.measure(); } });
+        }
+        function visibility() {
+            clockGuard.reset();
+            if (!document.hidden && !closed && pcmActive()) { clockGuard.start(performance.now()); }
+            clockLoop.stop();
+            decks.forEach(function (d) { d.cancelMotion(); d.resetProbe(); });
+            if (document.hidden) { releaseAll(); }
+            if (!document.hidden && !closed) { resize(); clockLoop.wake(); }
+        }
+        function mix() {
+            var theta = cross.value * Math.PI / 200;
+            master.gain.setTargetAtTime(volume.value / 100, ctx.currentTime, 0.01);
+            decks.forEach(function (d, i) {
+                var weight = i ? Math.sin(theta) : Math.cos(theta);
+                d.gain.gain.setTargetAtTime(weight * d.level.value / 100, ctx.currentTime, 0.01);
+            });
+        }
+        function deck(el, index) {
+            var refs = Object.create(null);
+            function get(name) { return refs[name] || (refs[name] = el.querySelector('.' + name)); }
+            var gain = ctx.createGain(), audio = deckAudio(ctx, gain, support), list = get('tracks');
+            var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
+            var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
+            var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
+            var field = el.querySelector('fieldset');
+            var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
+            var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth, clockGuard);
+            var remaining = host.querySelector('.mx-left'), elapsed = host.querySelector('.mx-clock');
+            var transfers = [];
+            function moveTo(destination, names) {
+                var target = host.querySelector('.mx-' + destination);
+                names.split(' ').forEach(function (name) {
+                    transfers.push(slot(get(name), target));
+                });
+            }
+            moveTo('load', 'tracks load');
+            moveTo('track', 'titleLine');
+            moveTo('alert', 'dj-deck-status');
+            moveTo('overview', 'dj-wave');
+            moveTo('dial', 'percent tempo');
+            moveTo('fader', 'pitch');
+            moveTo('sync', 'sync');
+            moveTo('bend', 'minus plus');
+            moveTo('cue', 'set hold');
+            moveTo('play', 'play');
+            function disable(disabled) {
+                field.disabled = disabled;
+                ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
+                    get(name).disabled = disabled;
+                });
+            }
+            disable(true);
+            var tracks = player.queue.slice();
+            gain.connect(master);
+            tracks.forEach(function (song, n) {
+                list.add(new Option((n + 1) + ' · ' + song.artist + ' — ' + song.name, n));
+            });
+            list.selectedIndex = Math.min(index, list.length - 1);
+            get('load').disabled = !list.length;
+            if (!list.length) { status.textContent = 'Add songs to Queue first.'; }
+
+            var nativeLock = true, pcmLock = false, engineSelect = get('dj-engine');
+            function engineStatus() {
+                var pcm = audio.mode === 'pcm';
+                lock.disabled = !audio.lockSupported || (pcm && running());
+                lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
+                var hint = !audio.lockSupported ? (support.state === 'Initializing' ? 'Key lock initializing' :
+                    'Key lock unavailable') :
+                    (running() ? 'Pause to change Key lock' : 'Key lock ' + (pcmLock ? 'ON' : 'OFF'));
+                get('dj-engine-now').textContent = pcm ? 'PCM ' + audio.pcmInfo + ' · ' + hint :
+                    audio.mode === 'local' ? 'Preloaded' : 'Stream';
+            }
+            audio.onlockerror = function () {
+                pcmLock = false; engineStatus();
+                status.textContent = 'Key lock failed. Playing unlocked.';
+            };
+            engineStatus();
+            var wave = get('dj-wave'), canvas = get('dj-peaks'), needle = get('dj-needle');
+            var info = get('dj-info'), use = get('dj-use'), scan = get('dj-scan');
+            var cancelScan, requested = false, edited = false, sourceSeconds;
+            var markers = el.querySelectorAll('.dj-flag');
+            var lane = host.querySelector('.mx-scope');
+            var targets = [wave.querySelector('.dj-seek-target'), lane.querySelector('.dj-seek-target')];
+            var seekTarget = null, seekFrame = null, seekOwner = null, rangePointer = null, cancelGestures = [];
+            function seekState() {
+                if (closed || !marks || audio.loading || audio.error || !audio.readyState ||
+                    !isFinite(audio.duration) || !(audio.duration > 0)) { return null; }
+                return {time: audio.currentTime, seconds: audio.duration, span: span, rate: audio.playbackRate};
+            }
+            function syncSeekAccess(now) {
+                var st = seekState();
+                [wave, lane].forEach(function (surface) {
+                    var max = st ? st.seconds.toFixed(2) : '0';
+                    var value = st ? Math.min(st.seconds, Math.max(0, now)).toFixed(2) : '0';
+                    if (surface.tabIndex !== (st ? 0 : -1)) { surface.tabIndex = st ? 0 : -1; }
+                    if (surface.getAttribute('aria-disabled') !== String(!st)) {
+                        surface.setAttribute('aria-disabled', String(!st));
+                    }
+                    if (!surface.hasAttribute('aria-valuemin')) { surface.setAttribute('aria-valuemin', '0'); }
+                    if (surface.getAttribute('aria-valuemax') !== max) { surface.setAttribute('aria-valuemax', max); }
+                    if (surface.getAttribute('aria-valuenow') !== value) {
+                        surface.setAttribute('aria-valuenow', value);
+                        surface.setAttribute('aria-valuetext', clock(Number(value)));
+                    }
+                });
+            }
+            function paintSeek() {
+                seekFrame = null;
+                position();
+                if (seekTarget != null) {
+                    targets.forEach(function (target) {
+                        target.hidden = false; target.textContent = 'Seek ' + seekClock(seekTarget);
+                    });
+                    if (active) {
+                        elapsed.textContent = clock(seekTarget);
+                        remaining.textContent = '−' + clock(Math.max(0, audio.duration - seekTarget));
+                    }
+                    else { get('time').textContent = clock(seekTarget) + ' / ' + clock(audio.duration); }
+                }
+            }
+            function setSeek(value, owner) {
+                if (!isFinite(value) || !seekState()) { return; }
+                if (seekOwner && seekOwner !== owner) { cancelSeek(); }
+                seekOwner = owner; seekTarget = value;
+                if (seekFrame == null) { seekFrame = window.requestAnimationFrame(paintSeek); }
+            }
+            function clearSeek() {
+                if (seekFrame != null) { window.cancelAnimationFrame(seekFrame); seekFrame = null; }
+                var hadPreview = seekTarget != null;
+                seekTarget = seekOwner = null;
+                targets.forEach(function (target) { target.hidden = true; });
+                if (hadPreview && !closed) { position(); updateTime(); }
+            }
+            function cancelSeek() {
+                rangePointer = null;
+                cancelGestures.forEach(function (cancel) { cancel(); });
+                clearSeek();
+            }
+            function commitSeek(value) {
+                cancelSeek();
+                if (seekState()) { jump(value, true); updateTime(); }
+            }
+            [wave, lane].forEach(function (surface, i) {
+                cancelGestures.push(seekGesture(surface, !!i,
+                    function () { return !seekOwner || seekOwner === surface ? seekState() : null; },
+                    function (t) { setSeek(t, surface); }, commitSeek, clearSeek));
+            });
+
+            function duration() {
+                return isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sourceSeconds;
+            }
+            var waits = 0, waiting = false, deferred = false, needleWidth = 0, lastPixel = -1;
+            var line = dialog.querySelector(index ? '.mx-stat-b' : '.mx-stat-a');
+            var probe = playbackProbe(), wanted = false, unexpected = 0;
+            function samplePlayback() {
+                probe.sample(performance.now(), audio.currentTime, !document.hidden && wanted &&
+                    running() && !audio.seeking);
+            }
+            function running() { return !audio.paused && !audio.ended; }
+            function report() {
+                if (!stats.checked) { return; }
+                var ahead = 0, ranges = audio.buffered, now = audio.currentTime;
+                for (var i = 0; ranges && i < ranges.length; i++) {
+                    if (ranges.start(i) <= now && now <= ranges.end(i)) {
+                        ahead = (ranges.end(i) - now) / audio.playbackRate;
+                        break;
+                    }
+                }
+                line.textContent = (index ? 'B ' : 'A ') + ahead.toFixed(1) +
+                    's · wait ' + waits + (waiting ? '…' : '') + ' · ' + audio.mode +
+                    ' · ' + probe.summary() + ' · pause ' + unexpected +
+                    ' · rate ' + audio.rateWrites + '/' + audio.lockWrites +
+                    (cancelScan ? ' · scan' : deferred ? ' · queued' : '') +
+                    (audio.mode === 'pcm' ? ' / ' + audio.latencySummary() : '');
+            }
+            function resizeLane() {
+                var lane = host.querySelector('.mx-scope');
+                var ratio = Math.min(2, window.devicePixelRatio || 1);
+                needleWidth = wave.clientWidth || 0;
+                if (lane.clientWidth && lane.clientHeight) {
+                    var w = Math.min(1600, Math.round(lane.clientWidth * ratio));
+                    var h = Math.min(360, Math.round(lane.clientHeight * ratio));
+                    painter.size(w, h);
+                }
+                painter(marks, span, true, seekTarget);
+                position();
+            }
+            function position() {
+                var now = seekTarget == null ? audio.currentTime : seekTarget;
+                var fraction = now / duration() || 0;
+                if (active) { painter(marks, span, false, seekTarget); }
+                var pixel = Math.round(Math.min(1, fraction) * Math.max(0, needleWidth - 2));
+                if (pixel !== lastPixel) {
+                    needle.style.transform = 'translateX(' + pixel + 'px)';
+                    lastPixel = pixel;
+                }
+            }
+            function flags() {
+                var times = marks ? [marks.cue].concat(marks.hot) : [];
+                Array.prototype.forEach.call(markers, function (marker, i) {
+                    var t = times[i];
+                    marker.hidden = t == null || !duration() || t > duration();
+                    if (!marker.hidden) {
+                        marker.style.left = Math.min(98, t * 100 / duration()) + '%';
+                        marker.title = clock(t);
+                    }
+                });
+            }
+            function plot(data) {
+                var pen = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+                pen.clearRect(0, 0, w, h);
+                if (!data) { return; }
+                var peaks = data.peaks;
+                var gradient = pen.createLinearGradient(0, 0, 0, h);
+                gradient.addColorStop(0, index ? '#ff942e' : '#23bacb');
+                gradient.addColorStop(0.5, index ? '#ffe1be' : '#aefaff');
+                gradient.addColorStop(1, index ? '#ff942e' : '#23bacb');
+                pen.fillStyle = gradient;
+                for (var x = 0; x < w; x += 2) {
+                    var bin = Math.floor(x * peaks.length / w);
+                    var amplitude = Math.max(peaks[bin], peaks[bin + 1] || 0) / 255;
+                    var height = Math.max(1, Math.round(amplitude * (h - 10)));
+                    pen.fillRect(x, (h - height) / 2, 1.65, height);
+                }
+            }
+            function showEstimate() {
+                var estimate = marks.analysis.bpm;
+                info.textContent = estimate ? 'Detected ' + estimate.toFixed(2) + ' BPM' : 'No steady beat · use Tap';
+                if (estimate && marks.analysis.windowStart != null) {
+                    info.textContent += ' · from ' + clock(marks.analysis.windowStart);
+                }
+                use.hidden = !estimate || Number(bpm.value) === estimate;
+            }
+            function finishScan() {
+                cancelScan = null;
+                scan.textContent = 'Rescan';
+            }
+            function abortScan() {
+                if (cancelScan) { cancelScan(); }
+                finishScan();
+            }
+            function analyse(force) {
+                if (closed || !marks || audio.loading || audio.error || (!force && requested)) { return; }
+                var seconds = duration(), token = serial;
+                if (!seconds) { info.textContent = 'Waiting for duration'; return; }
+                requested = true;
+                if (!force && marks.analysis && Math.abs(marks.analysis.seconds - seconds) <= Math.max(2, seconds * 0.02)) {
+                    plot(marks.analysis);
+                    // A 0.2 miss gets one new scan. Preserve successful scans and manual BPM.
+                    if (marks.analysis.bpm || marks.analysis.scanVersion >= 2) {
+                        showEstimate(); return;
+                    }
+                }
+                if (!force && defer.checked && decks.some(function (d) { return d.running(); })) {
+                    deferred = true;
+                    info.textContent = 'Deferred until pause';
+                    scan.textContent = 'Scan now';
+                    return;
+                }
+                deferred = false;
+                scan.textContent = 'Cancel';
+                info.textContent = 'Queued…';
+                cancelScan = window.JamstashAnalyse(audio.analysisSrc, seconds, function (message) {
+                    if (token === serial && info.textContent !== message) { info.textContent = message; }
+                }, function (data) {
+                    if (closed || token !== serial) { return; }
+                    finishScan();
+                    marks.analysis = data;
+                    if (data.bpm && !edited && !bpm.value && !marks.bpm) {
+                        bpm.value = data.bpm;
+                        marks.bpm = data.bpm;
+                        rate();
+                    }
+                    plot(data); showEstimate(); save();
+                }, function (reason) {
+                    if (closed || token !== serial) { return; }
+                    finishScan(); info.textContent = reason;
+                });
+            }
+            scan.onclick = function () {
+                if (cancelScan) { abortScan(); info.textContent = 'Cancelled'; }
+                else { analyse(true); }
+            };
+            use.onclick = function () {
+                if (!marks || !marks.analysis || !marks.analysis.bpm) { return; }
+                bpm.value = marks.analysis.bpm;
+                bpm.onchange();
+            };
+            function scaleBpm(multiplier) {
+                var value = Math.round(Number(bpm.value) * 100) * multiplier;
+                return value >= 100 && value <= 99900 ? Math.round(value) / 100 : 0;
+            }
+            function correctBpm(multiplier) {
+                var value = scaleBpm(multiplier);
+                if (!value) { return; }
+                bpm.value = value;
+                bpm.onchange();
+            }
+            get('dj-half').onclick = function () { correctBpm(0.5); };
+            get('dj-double').onclick = function () { correctBpm(2); };
+            function tempo() { return Number(bpm.value) * audio.playbackRate; }
+            function setAudioRate(prepare) {
+                audio.setRate(1 + (Number(pitch.value) + bend) / 100, lock.checked);
+                if (!closed && prepare && audio.paused) { audio.prepare(); }
+            }
+            function rate() {
+                get('dj-half').disabled = !scaleBpm(0.5);
+                get('dj-double').disabled = !scaleBpm(2);
+                var value = Number(pitch.value);
+                try { setAudioRate(true); }
+                catch (_) { status.textContent = 'Speed change unavailable'; }
+                get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
+                get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
+            }
+            function updateTime() {
+                var seconds = duration(), now = seekTarget == null ? audio.currentTime : seekTarget;
+                syncSeekAccess(now);
+                if (active) {
+                    elapsed.textContent = clock(now);
+                    remaining.textContent = seconds ? '−' + clock(Math.max(0, seconds - now)) : '−:−−';
+                } else {
+                    get('time').textContent = clock(now) + ' / ' + clock(audio.duration);
+                    seek.disabled = !isFinite(audio.duration) || audio.duration <= 0;
+                    if (!seek.disabled) { seek.max = audio.duration; seek.value = now; }
+                }
+                if (!active || !running()) { position(); }
+            }
+            function render() {
+                engineStatus();
+                get('load').disabled = !list.length || running();
+                updateTime();
+                var label = preview || audio.paused ? 'Play' : 'Pause';
+                play.setAttribute('aria-label', label + (index ? ' B' : ' A'));
+                play.textContent = active ? (label === 'Play' ? '▶' : 'Ⅱ') : label;
+            }
+            function drawMarks() {
+                flags();
+                if (active) { painter(marks, span, true, seekTarget); }
+                get('mark').textContent = clock(marks.cue);
+                get('clearPad').classList.toggle('lit', clearing);
+                Array.prototype.forEach.call(pads, function (pad, i) {
+                    var t = marks.hot[i];
+                    pad.classList.toggle('lit', t != null);
+                    pad.title = t == null ? 'Set Hot Cue' : clock(t);
+                });
+            }
+            function save() {
+                store.write(key, marks);
+                decks.forEach(function (other, n) {
+                    if (index !== n) { other.update(key, marks); }
+                });
+                drawMarks();
+            }
+            function stop() { cancelSeek(); ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
+            function start(requestAt, cueAt) {
+                requestAt = typeof requestAt === 'number' ? requestAt : inputTime();
+                cancelSeek();
+                var request = ++attempt;
+                wanted = true; probe.interrupt();
+                function fail() {
+                    if (request !== attempt || closed) { return; }
+                    stop();
+                    status.textContent = 'Playback failed. Check stream / CORS and tap Play.';
+                }
+                try {
+                    if (audio.mode === 'pcm') {
+                        // Initialization may have finished after a paused pitch
+                        // edit. Reconcile the selected lock before launch.
+                        if (audio.paused) { setAudioRate(false); }
+                        // Schedule on the gesture, but gate visual prediction on real clock movement.
+                        clockGuard.start(performance.now());
+                        audio.play(requestAt, cueAt).catch(fail);
+                    } else { Promise.all([ctx.resume(), audio.play()]).catch(fail); }
+                } catch (_) { fail(); }
+            }
+            function jump(t, gentle) {
+                try {
+                    cancelSeek();
+                    if (!seekState() || !isFinite(t)) { throw new Error(); }
+                    t = Math.max(0, Math.min(t, audio.duration));
+                    if (Math.abs(t - audio.currentTime) < 0.001) { return true; }
+                    probe.interrupt();
+                    if (gentle) { audio.seekTo(t, true); }
+                    else { audio.currentTime = t; }
+                    return true;
+                } catch (_) {
+                    if (audio.paused) { wanted = false; render(); }
+                    status.textContent = 'Seek unavailable. Check stream range support.'; return false;
+                }
+            }
+            get('load').onclick = function () {
+                var song = tracks[list.selectedIndex];
+                if (!song || !song.url) { status.textContent = 'No stream URL.'; return; }
+                if (!audio.paused) { status.textContent = 'Pause before loading.'; return; }
+                // Only replace this paused deck. Its old PCM reservation is
+                // released on clear; the other source stays connected.
+                var url;
+                try { url = new URL(song.url, document.baseURI); }
+                catch (_) { status.textContent = 'Invalid stream URL.'; return; }
+                if (!/^https?:$/.test(url.protocol)) { status.textContent = 'HTTP(S) stream required.'; return; }
+                if (location.protocol === 'https:' && url.protocol === 'http:') {
+                    status.textContent = 'HTTPS stream required.'; return;
+                }
+                cancelSeek();
+                var token = ++serial;
+                abortScan();
+                waits = unexpected = 0; probe.reset(); painter.waiting = waiting = deferred = false;
+                requested = edited = false;
+                sourceSeconds = Number(song.duration) || 0;
+                use.hidden = true;
+                info.textContent = 'Loading…';
+                plot(null);
+                if (active) { painter(null, span, true); }
+                stop();
+                disable(true);
+                key = JSON.stringify([url.origin, url.pathname, settings.Username, song.id]);
+                get('titleLine').textContent = list.options[list.selectedIndex].text;
+                status.textContent = 'Loading…';
+                taps = []; clearing = false; pitch.value = 0; bend = 0;
+                marks = null; flags(); syncSeekAccess(0);
+                if (/^pcm/.test(engineSelect.value) && !decks.some(function (d) { return d.running(); })) {
+                    // Bring up the shared clock while the user gesture is live,
+                    // rather than waiting for Play after asynchronous decoding.
+                    clockGuard.warmUp();
+                }
+                audio.loadTrack(url.href, engineSelect.value, sourceSeconds, function (message) {
+                    if (!closed && token === serial) { status.textContent = message; }
+                });
+                engineStatus();
+                store.read(key, function (saved) {
+                    if (closed || serial !== token) { return; }
+                    marks = saved || {cue: 0, hot: [], bpm: Number(song.bpm) || null};
+                    bpm.value = marks.bpm || '';
+                    drawMarks(); rate(); ready();
+                });
+            };
+            function ready() {
+                if (marks && !audio.loading && !audio.error) {
+                    engineStatus();
+                    status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
+                    rate(); disable(false); render(); flags(); analyse(false);
+                }
+            }
+            audio.onloadedmetadata = ready;
+            audio.onerror = function () {
+                if (closed || !audio.error) { return; }
+                cancelSeek(); disable(true); syncSeekAccess(0);
+                status.textContent = audio.problem || 'Stream error. Check format, login and CORS.';
+            };
+            audio.ontimeupdate = updateTime;
+            audio.onpause = audio.onended = function () {
+                if (closed) { return; }
+                if (!audio.paused && !audio.ended) { return; }
+                if (wanted && !audio.ended && audio.paused) { unexpected++; }
+                cancelSeek(); wanted = false; probe.interrupt();
+                painter.waiting = waiting = false;
+                if (!pcmActive()) { clockGuard.reset(); }
+                render(); rate(); lockStatus(); resumeScans();
+                if (!decks.some(function (d) { return d.running(); })) {
+                    clockLoop.stop(); monitor();
+                }
+            };
+            audio.ondurationchange = function () { render(); flags(); analyse(false); };
+            audio.onplay = function () {
+                if (!closed) { wanted = true; probe.interrupt(); render(); lockStatus(); clockLoop.wake(); }
+            };
+            audio.onseeking = function () { probe.interrupt(); position(); };
+            audio.onwaiting = function () {
+                if (!waiting && running() && !audio.seeking && audio.currentTime > 0) { waits++; }
+                painter.waiting = waiting = true; position(); status.textContent = 'Buffering…';
+            };
+            audio.onplaying = audio.onseeked = function () {
+                painter.waiting = waiting = false; status.textContent = ''; position();
+            };
+            seek.onpointerdown = function (e) {
+                if (e.button || !seekState()) { return; }
+                cancelSeek(); rangePointer = e.pointerId;
+            };
+            seek.oninput = function () { setSeek(Number(seek.value), seek); };
+            function finishRange() {
+                if (seekOwner === seek && seekTarget != null) { commitSeek(seekTarget); }
+            }
+            seek.onchange = function () { if (rangePointer == null) { finishRange(); } };
+            function rangeUp(e) {
+                if (rangePointer !== e.pointerId) { return; }
+                rangePointer = null; finishRange();
+            }
+            function rangeCancel(e) { if (rangePointer === e.pointerId) { cancelSeek(); } }
+            // A native range may release outside its own hit box.
+            window.addEventListener('pointerup', rangeUp);
+            window.addEventListener('pointercancel', rangeCancel);
+            seek.onblur = function () { if (seekOwner === seek || rangePointer != null) { cancelSeek(); } };
+            releases.push(fastPress(play, function () {
+                return active && audio.mode === 'pcm' && ctx.state === 'running';
+            }, function (stamp) {
+                if (preview) { preview = false; render(); }
+                else if (audio.paused) { start(stamp); } else { stop(); }
+            }, function () { if (!closed && wanted && running()) { clockGuard.warmUp(); } }));
+            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = audio.currentTime; save(); };
+            releases.push(hold(get('hold'), function (stamp) {
+                var paused = audio.paused;
+                if (paused && audio.mode === 'pcm' && seekState() && isFinite(marks.cue)) {
+                    preview = true; start(stamp, marks.cue);
+                } else {
+                    stop();
+                    if (marks && jump(marks.cue) && paused) { preview = true; start(stamp); }
+                }
+            }, function () { if (preview) { stop(); jump(marks.cue); } }));
+            get('clearPad').onclick = function () { clearing = !clearing; drawMarks(); };
+            Array.prototype.forEach.call(pads, function (pad, i) {
+                pad.onclick = function (event) {
+                    var stamp = inputTime(event);
+                    cancelSeek(); if (!seekState()) { return; }
+                    if (clearing) { marks.hot[i] = null; clearing = false; save(); }
+                    else if (marks.hot[i] == null) { marks.hot[i] = audio.currentTime; save(); }
+                    else if (audio.mode === 'pcm' && audio.paused && isFinite(marks.hot[i])) {
+                        preview = false; start(stamp, marks.hot[i]);
+                    } else if (jump(marks.hot[i])) { preview = false; start(stamp); }
+                };
+            });
+            bpm.oninput = function () { edited = true; rate(); };
+            bpm.onchange = function () {
+                if (!bpm.validity.valid) { bpm.value = ''; }
+                edited = true;
+                marks.bpm = Number(bpm.value) || null; save(); rate();
+                if (marks.analysis && !cancelScan) { showEstimate(); }
+            };
+            get('tap').onclick = function () {
+                var now = performance.now();
+                if (now - taps[taps.length - 1] > 2200) { taps = []; }
+                taps.push(now);
+                if (taps.length > 9) { taps.shift(); }
+                if (taps.length > 1) {
+                    bpm.value = (60000 * (taps.length - 1) / (now - taps[0]) / audio.playbackRate).toFixed(2);
+                    bpm.onchange();
+                }
+            };
+            get('sync').onclick = function () {
+                var other = decks[1 - index].tempo();
+                if (!(other > 0 && Number(bpm.value) > 0)) { status.textContent = 'Set BPM on both decks.'; return; }
+                var target = (other / Number(bpm.value) - 1) * 100;
+                if (Math.abs(target) > Number(pitch.max) + 0.00001) { status.textContent = 'Outside pitch range.'; return; }
+                status.textContent = '';
+                pitch.value = target.toFixed(2); rate();
+            };
+            get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; rate(); };
+            pitch.oninput = rate;
+            lock.onchange = function () {
+                if (lock.disabled) { return; }
+                if (audio.mode === 'pcm') { pcmLock = lock.checked; }
+                else { nativeLock = lock.checked; }
+                engineStatus(); rate();
+            };
+            get('reset').onclick = function () { pitch.value = 0; rate(); };
+            var bends = [false, false];
+            function bendTo(i, down) {
+                bends[i] = down;
+                bend = (Number(bends[1]) - Number(bends[0])) * 2;
+                rate();
+            }
+            ['minus', 'plus'].forEach(function (name, i) {
+                releases.push(hold(get(name), function () { bendTo(i, true); },
+                    function () { bendTo(i, false); }));
+            });
+            get('level').oninput = mix;
+            function layout() {
+                cancelSeek(); painter.cancel();
+                transfers.forEach(function (transfer) { transfer(active); });
+                rate();
+                get('minus').textContent = active ? '−' : 'Bend −';
+                get('plus').textContent = active ? '+' : 'Bend +';
+                get('minus').setAttribute('aria-label', 'Pitch bend down');
+                get('plus').setAttribute('aria-label', 'Pitch bend up');
+                get('set').textContent = active ? 'SET' : 'Set CUE';
+                render();
+            }
+            render(); rate();
+            return {layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
+                pcmRunning: function () { return audio.mode === 'pcm' && running(); },
+                samplePlayback: samplePlayback, resetProbe: probe.interrupt,
+                engineStatus: engineStatus, preparePaused: function () { if (audio.paused) { rate(); } },
+                resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
+                measure: function () { needleWidth = wave.clientWidth || 0; position(); },
+                resumeScan: function () {
+                    if (deferred) { deferred = requested = false; analyse(false); }
+                },
+                redraw: function () { cancelSeek(); painter(marks, span, true); },
+                gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
+                update: function (id, data) {
+                    if (key !== id || !marks) { return; }
+                    marks = data;
+                    if (document.activeElement !== bpm) { bpm.value = marks.bpm || ''; }
+                    if (marks.analysis && !cancelScan) { plot(marks.analysis); showEstimate(); }
+                    drawMarks(); rate();
+                },
+                destroy: function () {
+                    window.removeEventListener('pointerup', rangeUp);
+                    window.removeEventListener('pointercancel', rangeCancel);
+                    cancelSeek(); painter.cancel(); ++serial; abortScan();
+                    stop(); audio.destroy(); gain.disconnect(); }};
+        }
+        decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
+        // Opening DJ is a user gesture. Start the optional module here; if
+        // initialization fails, unlocked PCM remains available immediately.
+        support.initialize();
+        var probeTick = 0, probeTimer = setInterval(function () {
+            if (closed || document.hidden) { return; }
+            if (pcmActive()) { clockGuard.sample(performance.now()); }
+            decks.forEach(function (d) { d.samplePlayback(); });
+            if (++probeTick % 5 === 0) {
+                lockStatus();
+                if (stats.checked) { decks.forEach(function (d) { d.report(); }); }
+            }
+        }, 200);
+        cross.oninput = volume.oninput = mix;
+        mix();
+        function releaseAll() { decks.forEach(function (d) { d.cancelSeek(); }); releases.forEach(function (release) { release(); }); }
+        function showMix(enabled) {
+            releaseAll();
+            active = enabled;
+            clockLoop.stop();
+            dialog.classList.toggle('mx-open', active);
+            stage.hidden = !active;
+            zoom.hidden = !active;
+            mode.textContent = active ? 'Controls' : 'Mix';
+            crossSlot(active);
+            decks.forEach(function (d) { d.layout(); });
+            dialog.scrollTop = 0;
+            monitor();
+            if (active) { resize(); clockLoop.wake(); }
+            else { decks.forEach(function (d) { d.measure(); }); }
+        }
+        mode.onclick = function () { showMix(!active); };
+        zoom.onclick = function () {
+            span = span === 8 ? 4 : span === 4 ? 16 : 8;
+            zoom.textContent = span + ' s';
+            decks.forEach(function (d) { d.redraw(); });
+        };
+        showMix(true);
+        if (window.ResizeObserver) {
+            observer = new window.ResizeObserver(function () {
+                if (closed) { return; }
+                resize();
+            });
+            decks.forEach(function (d) { observer.observe(d.lane); observer.observe(d.overview); });
+        }
+        function windowResize() { decks.forEach(function (d) { d.cancelSeek(); }); resize(); }
+        window.addEventListener('resize', windowResize);
+        document.addEventListener('visibilitychange', visibility);
+        window.addEventListener('blur', releaseAll);
+        function cleanup() {
+            closed = true; support.close();
+            clearInterval(probeTimer); clockGuard.close();
+            clockLoop.stop();
+            if (observer) { observer.disconnect(); }
+            window.removeEventListener('resize', windowResize);
+            document.removeEventListener('visibilitychange', visibility);
+            window.removeEventListener('blur', releaseAll);
+            releaseAll();
+            decks.forEach(function (d) { d.destroy(); });
+            store.close();
+        }
+        cleanup.measure = resize;
+        return cleanup;
+    }
+
+    angular.module('jamstash.player.directive').directive('djMode', ['player', 'globals', function (player, globals) {
+        return {restrict: 'A', link: function (scope, element) {
+            var dialog = document.createElement('dialog'), ctx, destroy;
+            dialog.id = 'jam-dj';
+            dialog.setAttribute('aria-label', 'DJ Mode');
+            document.body.appendChild(dialog);
+            function close() {
+                if (destroy) { destroy(); destroy = null; }
+                if (ctx) { ctx.close(); ctx = null; }
+                dialog.innerHTML = '';
+                player.djActive = false;
+                scope.$evalAsync();
+            }
+            function open() {
+                if (globals.settings.Jukebox) { window.alert('Disable Jukebox Mode before opening DJ.'); return; }
+                if (!dialog.showModal || !window.AudioContext) { window.alert('DJ requires a modern Web Audio browser.'); return; }
+                try {
+                    try { ctx = new AudioContext({latencyHint: 'interactive'}); }
+                    catch (_) { ctx = new AudioContext(); }
+                    if (player.onPlaybackCommand) { player.onPlaybackCommand('pause'); }
+                    player.djActive = true;
+                    destroy = mixer(dialog, player, globals.settings, ctx);
+                    dialog.querySelector('.mx-exit').onclick = function () { dialog.close(); };
+                    dialog.showModal();
+                    // Measure after opening, including engines without ResizeObserver.
+                    destroy.measure();
+                } catch (_) { close(); window.alert('Could not start DJ audio.'); }
+            }
+            dialog.onclose = close;
+            element.on('click', open);
+            scope.$on('$destroy', function () { element.off('click', open); close(); dialog.remove(); });
+        }};
+    }]);
+}());

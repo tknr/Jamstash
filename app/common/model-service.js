@@ -117,7 +117,9 @@ angular.module('jamstash.model', ['jamstash.utils'])
         if (globals.settings.EstimateLength){
             url += "&estimateContentLength=true";
         }
-        return new model.Song(song.id, song.parent, track, title, artist, song.artistId, song.album, song.albumId, coverartthumb, coverartfull, song.duration, song.userRating, starred, suffix, specs, url, 0, description);
+        var result = new model.Song(song.id, song.parent, track, title, artist, song.artistId, song.album, song.albumId, coverartthumb, coverartfull, song.duration, song.userRating, starred, suffix, specs, url, 0, description);
+        if (Number(song.bpm) > 0) { result.bpm = Number(song.bpm); }
+        return result;
     };
 
     this.mapSongs = function (songs) {
