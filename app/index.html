@@ -45,7 +45,7 @@
             <div id="globalactions">
                 <button type="button" ng-show="!isActive('/settings')" ng-click="toggleArtists()" aria-controls="left-component" ng-attr-aria-expanded="{{layout.artistsOpen}}">Browse</button>
                 <button type="button" ng-click="toggleQueue()" aria-controls="SideBar" ng-attr-aria-expanded="{{layout.queueOpen}}">Queue</button>
-                <button type="button" dj-mode title="DJ Mode 0.1" aria-haspopup="dialog">DJ</button>
+                <button type="button" dj-mode title="DJ Mode 0.2.12-r1" aria-haspopup="dialog">DJ</button>
             </div>
             <div id="nav">
                 <ul class="tabs">
@@ -124,6 +124,7 @@
     <script src="player/player.js"></script>
     <script src="player/player-directive.js"></script>
     <script src="player/dj-analysis.js"></script>
+    <script src="player/dj-beatgrid.js"></script>
     <script src="player/dj.js"></script>
     <script src="player/player-service.js"></script>
     <script src="player/repeat-directive/repeat-directive.js"></script>

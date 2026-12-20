@@ -223,6 +223,10 @@ module.exports = function (grunt) {
         src: [
           '<%= yeoman.dist %>/scripts/{,*/}*.js',
           '<%= yeoman.dist %>/images/{,*/}*.{png,jpg,jpeg,gif,webp,svg}',
+          // Manifest and older installed PWA clients use these stable paths.
+          '!<%= yeoman.dist %>/images/pwa-180.png',
+          '!<%= yeoman.dist %>/images/pwa-192.png',
+          '!<%= yeoman.dist %>/images/pwa-512.png',
           '<%= yeoman.dist %>/styles/{,*/}*.css',
           '<%= yeoman.dist %>/styles/*.{png,jpg,jpeg,gif,webp,svg}', // images user by vendor plugins
           '<%= yeoman.dist %>/styles/fonts/*'
@@ -304,6 +308,7 @@ module.exports = function (grunt) {
           '*.{ico,png,txt,webmanifest}',
           'sw.js',
           'player/dj-worker.js',
+          'player/dj-beatgrid.js',
           'player/dj-keylock.js',
           '.htaccess',
           '**/*.html',
@@ -430,6 +435,30 @@ module.exports = function (grunt) {
     ]);
   });
 
+  // These scripts are loaded by a Worker/AudioWorklet at runtime. They
+  // must remain at stable paths outside the minified/revved app bundle.
+  grunt.registerTask('verifyDjAssets', function () {
+    ['dj-worker.js', 'dj-beatgrid.js', 'dj-keylock.js'].forEach(function (name) {
+      var source = appConfig.app + '/player/' + name;
+      var target = appConfig.dist + '/player/' + name;
+      if (!grunt.file.exists(target) || grunt.file.read(source) !== grunt.file.read(target)) {
+        grunt.fail.fatal('Missing or stale DJ runtime asset: ' + target);
+      }
+    });
+    grunt.log.ok('DJ Worker, Beat Grid and Key Lock runtime assets verified.');
+  });
+
+  // Run after filerev/usemin: only actual, final static asset paths go
+  // into the service worker. No REST, streams, or credential-bearing URLs.
+  grunt.registerTask('buildPwaShell', function () {
+    try {
+      var count = require('./tools/pwa-build')(appConfig.dist, appConfig.app + '/sw.js');
+      grunt.log.ok('PWA icons verified; ' + count + ' static assets precached.');
+    } catch (error) {
+      grunt.fail.fatal('PWA build: ' + error.message);
+    }
+  });
+
   grunt.registerTask('build', 'Concatenate all JS files, minify all JS, CSS, HTML and image files and version all static assets', function () {
     return grunt.task.run([
       'clean:dist',
@@ -444,7 +473,9 @@ module.exports = function (grunt) {
       'uglify:generated',
       'filerev',
       'usemin',
-      'htmlmin'
+      'htmlmin',
+      'verifyDjAssets',
+      'buildPwaShell'
     ]);
   });
 

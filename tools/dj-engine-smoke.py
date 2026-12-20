@@ -60,7 +60,7 @@ AudioContext.prototype.createBufferSource=function(){
     n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;rec.scheduled=performance.now();return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
     return n;
 };
-</script><script src="dj-analysis.js"></script><script src="dj.js"></script>'''
+</script><script src="dj-analysis.js"></script><script src="dj-beatgrid.js"></script><script src="dj.js"></script>'''
 
 class Handler(SimpleHTTPRequestHandler):
     """Local static HTTP fixture with single byte-range support for media playback."""
@@ -146,7 +146,7 @@ def smoke(page, tracks, actual, server):
             r.onupgradeneeded=()=>r.result.createObjectStore('tracks');r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
         await new Promise((resolve,reject)=>{const tx=db.transaction('tracks','readwrite');
             for(const song of tracks){const u=new URL(song.url,document.baseURI);
-                tx.objectStore('tracks').put({cue:0,hot:[],bpm:song.bpm,analysis:{seconds:song.duration,bpm:song.bpm,scanVersion:2,
+                tx.objectStore('tracks').put({cue:0,hot:[],bpm:song.bpm,analysis:{seconds:song.duration,bpm:song.bpm,scanVersion:4,
                     peaks:new Uint8Array(1600).fill(100),detail:new Uint8Array(Math.ceil(song.duration*100)).fill(100)}},
                     JSON.stringify([u.origin,u.pathname,'fixture',song.id]));}
             tx.oncomplete=resolve;tx.onerror=reject;});db.close();
@@ -426,14 +426,17 @@ def main():
         parser.error('Supply both --track-a and --track-b, or neither')
     with TemporaryDirectory() as folder, sync_playwright() as pw:
         tmp=Path(folder); tracks=[make_track(tmp,0,args.track_a),make_track(tmp,1,args.track_b)]
-        for name in ('dj.js','dj.css','dj-analysis.js'):
+        for name in ('dj.js','dj.css','dj-analysis.js','dj-beatgrid.js'):
             shutil.copy(ROOT/'app/player'/name,tmp/name)
         (tmp/'player').mkdir();shutil.copy(ROOT/'app/player/dj-worker.js',tmp/'player/dj-worker.js')
         shutil.copy(ROOT/'app/player/dj-keylock.js',tmp/'player/dj-keylock.js')
+        shutil.copy(ROOT/'app/player/dj-beatgrid.js',tmp/'player/dj-beatgrid.js')
         (tmp/'index.html').write_text(HTML.replace('__TRACKS__',json.dumps(tracks)),encoding='utf-8')
         server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=folder))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         engine=os.environ.get('DJ_BROWSER','webkit'); launch={'headless':not args.headed}
+        if engine=='msedge':
+            engine='chromium'; launch['channel']='msedge'
         if engine=='chromium' and os.environ.get('CHROMIUM'):
             launch['executable_path']=os.environ['CHROMIUM']
         try:

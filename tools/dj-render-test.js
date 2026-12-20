@@ -162,3 +162,35 @@ for(const t of [12200,12400,12600]) guard.sample(t);
 assert.equal(cycles,3); assert.equal(resumes,8);
 guard.close(); guard.sample(15000); assert(!retry);
 console.log('PCM clock warm-up, frozen motion, bounded retry, progress and interruptions passed');
+
+// The grid and sample tile share source coordinates even when pitch changes.
+// Test actual draw commands rather than inferring phase from the UI label.
+window.JamstashBeatGrid = require('../app/player/dj-beatgrid');
+let gridRects = [];
+const oldRect = pen.fillRect;
+pen.fillRect = function (x,y,w,h) {
+    if (typeof this.fillStyle === 'string' && this.fillStyle.startsWith('rgba(')) {
+        gridRects.push({x,y,w,h,style:this.fillStyle});
+    }
+    oldRect.call(this,x,y,w,h);
+};
+host.clientWidth = 375;
+const beatPaint = env.scopePainter(host,0,audio,{checked:false});
+beatPaint.size(750,140);
+audio.currentTime = 10.25;
+audio.paused = true;
+marks.grid = {bpm:120,anchorSec:.25,beatsPerBar:4};
+for (const rate of [1,1.15,.85]) {
+    audio.playbackRate = rate;
+    gridRects = [];
+    beatPaint(marks,8,true);
+    const center = gridRects.find(r=>r.x===375 && r.style.includes('255,117,103'));
+    assert(center,'Expected a bar marker under the playhead');
+    const next = Math.round(375 + .5 * 750/(8*rate));
+    assert(gridRects.some(r=>r.x===next && r.style.includes('224,240,250')), 'Beat alignment drifted with pitch');
+}
+marks.gridVisible = false;
+gridRects=[];
+beatPaint(marks,8,true);
+assert.equal(gridRects.length,0);
+console.log('Beat Grid source coordinates, pitch, DPR and visibility passed');
