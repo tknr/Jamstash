@@ -204,9 +204,9 @@
             '<button class="load">Load ' + side + '</button></div>' +
             '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
             '<div class="dj-engine-row"><label>Engine (next Load) <select class="dj-engine">' +
-            '<option value="stream">Stream</option><option value="local">Preload (native)</option>' +
-            '<option value="pcm">PCM 24 kHz (Eco)</option>' +
-            '<option value="pcm-hq">PCM 44.1 kHz</option></select></label><small class="dj-engine-now">Stream</small></div>' +
+            '<option value="pcm" selected>PCM 24 kHz (Eco)</option>' +
+            '<option value="pcm-hq">PCM 44.1 kHz</option>' +
+            '<option value="stream">Stream</option><option value="local">Preload (native)</option></select></label><small class="dj-engine-now">Stream</small></div>' +
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
             '<div class="dj-wave" role="slider" tabindex="-1" aria-label="Track position" title="Tap or drag to seek; release to apply">' +
             '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
@@ -235,10 +235,10 @@
             '<div><output class="percent"></output><select class="span" aria-label="Pitch range">' +
             '<option value="6">±6%</option><option value="8" selected>±8%</option>' +
             '<option value="10">±10%</option><option value="16">±16%</option></select>' +
-            '<label><input type="checkbox" checked class="lock"> Key lock</label></div>' +
+            '<label class="dj-lock-label"><input type="checkbox" checked class="lock" aria-label="Deck ' + side + ' Key lock"><span>Key lock</span></label></div>' +
             '<input type="range" aria-label="Pitch" class="pitch" min="-8" max="8" step="0.01" value="0">' +
             '<div><button class="minus">Bend −</button><button class="reset">Reset</button><button class="plus">Bend +</button></div>' +
-            '</fieldset><label>Level <input type="range" class="level" value="85"></label></section>';
+            '</fieldset><label class="dj-level-label"><span>Level</span><input type="range" class="level" value="85" aria-label="Deck ' + side + ' Level"></label></section>';
     }
 
     function performanceDeck(side) {
@@ -1097,16 +1097,18 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.12-r1</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.12-r2</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
-            '<div class="mx-cross"><span>A</span><span>B</span></div></div>' +
+            '<div class="mx-cross"><span>A</span><span>B</span></div>' +
+            '<div class="mx-tools"><div class="mx-tools-a" role="group" aria-label="Deck A mixer"><strong>A</strong></div>' +
+            '<div class="mx-monitor"></div><div class="mx-tools-b" role="group" aria-label="Deck B mixer"><strong>B</strong></div></div></div>' +
             '<aside role="status"></aside>' +
             '<div class="mx-options"><label>Wave FPS <select class="mx-limit">' +
             '<option value="auto">Auto</option><option>60</option><option>30</option></select></label>' +
             '<label><input type="checkbox" class="mx-smooth" checked> Smooth scroll</label>' +
-            '<label><input type="checkbox" class="mx-stats"> Monitor</label>' +
+            '<label class="dj-monitor-label"><input type="checkbox" class="mx-stats"> Monitor</label>' +
             '<label><input type="checkbox" class="mx-defer"> Defer new scans during playback</label></div>' +
             '<div class="mx-keylock-panel"><span class="mx-keylock-state" role="status">Key Lock: Checking</span>' +
             '<button class="mx-keylock-retry" disabled>Retry Key Lock</button>' +
@@ -1125,6 +1127,7 @@
         smooth.disabled = !stage.querySelector('canvas').animate;
         smooth.checked = !smooth.disabled;
         smooth.onchange = resize;
+        var monitorSlot = slot(dialog.querySelector('.dj-monitor-label'), stage.querySelector('.mx-monitor'));
         var stats = dialog.querySelector('.mx-stats'), limit = dialog.querySelector('.mx-limit');
         var defer = dialog.querySelector('.mx-defer'), summary = dialog.querySelector('.mx-summary');
         var diagnostics = dialog.querySelector('.mx-diagnostics'), observer;
@@ -1231,11 +1234,16 @@
             moveTo('bend', 'minus plus');
             moveTo('cue', 'set hold');
             moveTo('play', 'play');
+            var tools = stage.querySelector(index ? '.mx-tools-b' : '.mx-tools-a');
+            transfers.push(slot(get('dj-lock-label'), tools));
+            transfers.push(slot(get('dj-level-label'), tools));
             function disable(disabled) {
                 field.disabled = disabled;
                 ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
                     get(name).disabled = disabled;
                 });
+                // Key Lock moves out of the fieldset in Mix; preserve its disabled state.
+                lock.disabled = disabled || !audio.lockSupported || (audio.mode === 'pcm' && running());
             }
             disable(true);
             var tracks = player.queue.slice();
@@ -1250,7 +1258,9 @@
             var nativeLock = true, pcmLock = false, engineSelect = get('dj-engine');
             function engineStatus() {
                 var pcm = audio.mode === 'pcm';
-                lock.disabled = !audio.lockSupported || (pcm && running());
+                lock.disabled = field.disabled || !audio.lockSupported || (pcm && running());
+                lock.title = pcm && running() ? 'Pause to change Key lock' :
+                    (!audio.lockSupported ? 'Key lock unavailable' : '');
                 lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
                 var hint = !audio.lockSupported ? (support.state === 'Initializing' ? 'Key lock initializing' :
                     'Key lock unavailable') :
@@ -1912,6 +1922,7 @@
             zoom.hidden = !active;
             mode.textContent = active ? 'Controls' : 'Mix';
             crossSlot(active);
+            monitorSlot(active);
             decks.forEach(function (d) { d.layout(); });
             dialog.scrollTop = 0;
             monitor();

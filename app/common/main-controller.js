@@ -185,13 +185,6 @@ angular.module('JamStash')
     });
 
     // Global Functions
-    window.onbeforeunload = function () {
-        if (!globals.settings.Debug) {
-            if (player.queue.length > 0) {
-                return "You're about to end your session, are you sure?";
-            }
-        }
-    };
     $rootScope.showIndex = false;
     $(document).on( 'click', 'message', function() {
         $(this).fadeOut(function () { $(this).remove(); });

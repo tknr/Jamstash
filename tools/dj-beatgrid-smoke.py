@@ -94,7 +94,8 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.12-r1' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.12-r2' in page.locator('#jam-dj header b').inner_text()
+    assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
 
 
@@ -102,7 +103,9 @@ def control(page, deck, selector):
     return page.locator('#jam-dj section').nth(deck).locator(selector)
 
 
-def load(page, deck, touch):
+def load(page, deck, touch, engine='stream'):
+    if engine is not None:
+        control(page, deck, '.dj-engine').select_option(engine)
     button = control(page, deck, '.load')
     button.tap() if touch else button.click()
     page.wait_for_function("""i=>{
@@ -117,7 +120,11 @@ def test(page, url, tracks, source, touch, screenshot):
     def press(locator):
         locator.tap() if touch else locator.click()
 
-    errors, failures = [], []
+    errors, failures, dialogs = [], [], []
+    def unexpected_dialog(dialog):
+        dialogs.append(dialog.type)
+        dialog.accept()
+    page.on('dialog', unexpected_dialog)
     page.on('pageerror', lambda err: errors.append(str(err)))
     page.on('response', lambda r: failures.append((r.url, r.status))
             if '/player/dj-' in r.url and r.status >= 400 else None)
@@ -148,6 +155,26 @@ def test(page, url, tracks, source, touch, screenshot):
         page.wait_for_function("window.angular && angular.element(document.documentElement).injector()")
     page.evaluate(await_seed, tracks[1])
     open_dj(page, tracks, source)
+    # Check the actual untouched default through Load, not just option order.
+    for i in range(2):
+        selector = control(page, i, '.dj-engine')
+        assert selector.input_value() == 'pcm'
+        assert selector.locator('option').evaluate_all('options=>options.map(o=>o.value)') == ['pcm','pcm-hq','stream','local']
+        assert control(page, i, '.lock').is_disabled()
+    load(page, 0, touch, engine=None)
+    assert 'PCM 24 kHz' in control(page, 0, '.dj-engine-now').inner_text()
+    press(page.locator('.mx-mode'))
+    assert page.locator('.mx-tools-b .lock').is_disabled()
+    pcm_lock=page.locator('.mx-tools-a .lock')
+    # PCM lock can only be enabled if the optional worklet is ready.
+    if pcm_lock.is_enabled():
+        assert not pcm_lock.is_checked()
+        press(pcm_lock)
+        assert pcm_lock.is_checked()
+        press(pcm_lock)
+    press(page.locator('.mx-mode'))
+    # The existing stream clock regression is independent of PCM audio-clock
+    # support in headless test environments.
     load(page, 0, touch)
     load(page, 1, touch)
     for i, (bpm, offset) in enumerate([(120, .237), (173.32, .193)]):
@@ -201,7 +228,11 @@ def test(page, url, tracks, source, touch, screenshot):
     for key in ['grid', 'gridVisible', 'bpm', 'cue', 'hot']:
         assert rescanned[key] == edited[key], key
     press(page.locator('.mx-exit'))
+    if not source:
+        assert page.evaluate('window.onbeforeunload === null')
+        assert page.evaluate("angular.element(document.documentElement).injector().get('player').queue.length > 0")
     page.reload()
+    assert not dialogs, dialogs
     open_dj(page, tracks, source)
     load(page, 0, touch)
     restored = state(page, 0, 'm.grid && m.grid.manual')
@@ -215,15 +246,59 @@ def test(page, url, tracks, source, touch, screenshot):
     press(a.locator('.grid-toggle'))
     state(page, 0, 'm.gridVisible===true')
     load(page, 1, touch)
-    # Mix waveform and overview must remain available after the editor.
+    # Verify actual controls are moved rather than duplicated.
+    for i in range(2):
+        control(page, i, '.lock').evaluate("el=>el.dataset.shared='lock'")
+        control(page, i, '.level').evaluate("el=>el.dataset.shared='level'")
+    page.locator('.mx-stats').evaluate("el=>el.dataset.shared='monitor'")
     press(page.locator('.mx-mode'))
+    monitor = page.locator('.mx-monitor .mx-stats')
+    assert monitor.get_attribute('data-shared') == 'monitor'
+    press(monitor)
+    assert page.locator('.mx-diagnostics').is_visible()
+    press(monitor)
+    assert page.locator('.mx-diagnostics').is_hidden()
+    page.evaluate("""()=>{
+        const original=AudioParam.prototype.setTargetAtTime;
+        window.testGainTargets=[];
+        AudioParam.prototype.setTargetAtTime=function(value,...args){
+            window.testGainTargets.push(value);
+            return original.call(this,value,...args);
+        };
+    }""")
+    for i, side in enumerate(['a','b']):
+        lock=page.locator(f'.mx-tools-{side} .lock')
+        level=page.locator(f'.mx-tools-{side} .level')
+        assert lock.get_attribute('data-shared') == 'lock'
+        assert level.get_attribute('data-shared') == 'level'
+        assert lock.is_enabled()
+        initial_lock=lock.is_checked()
+        press(lock)
+        assert lock.is_checked() != initial_lock
+        level.fill(str(37 + 21*i))
+        assert int(level.input_value()) == 37 + 21*i
+        # Center crossfader = equal-power weight sqrt(0.5) on each deck.
+        assert page.evaluate("v=>testGainTargets.some(x=>Math.abs(x-v)<.00001)",
+                             (37 + 21*i) / 100 * math.sqrt(.5))
+    press(page.locator('.mx-mode'))
+    for i in range(2):
+        assert control(page,i,'.lock').get_attribute('data-shared') == 'lock'
+        assert not control(page,i,'.lock').is_checked()
+        assert int(control(page,i,'.level').input_value()) == 37 + 21*i
+    assert not page.locator('.mx-options .mx-stats').is_checked()
+    press(page.locator('.mx-options .mx-stats'))
+    press(page.locator('.mx-mode'))
+    assert monitor.is_checked() and page.locator('.mx-diagnostics').is_visible()
+    press(monitor)
+    print('Default PCM Eco / shared Monitor, Lock and Level controls PASS',flush=True)
+    # Mix waveform and transport remain visible on compact displays.
     original = page.viewport_size
-    for width,height in [(375,667),(667,375),(1366,768)]:
+    for width,height in [(375,667),(375,540),(667,375),(667,300),(1366,768)]:
         page.set_viewport_size(dict(width=width,height=height))
         page.wait_for_function("""()=>{let d=document.querySelector('#jam-dj.mx-open');
             return d && d.querySelector('.mx-A .mx-scope').clientWidth>0;}""")
         assert page.locator('#jam-dj.mx-open').evaluate("""d=>{
-            return [...d.querySelectorAll('.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross')].every(n=>{
+            return [...d.querySelectorAll('.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross,.mx-tools input,.mx-tools label')].every(n=>{
                 const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;
             });
         }"""), (width,height)
@@ -240,6 +315,44 @@ def test(page, url, tracks, source, touch, screenshot):
     assert not errors, errors
     assert not failures, failures
     press(page.locator('.mx-exit'))
+    if not source:
+        # A user-activated navigation with a populated queue must not prompt.
+        page.evaluate("""()=>{const link=document.createElement('a');
+            link.id='leave-test';link.href='index.html?leave-test=1';
+            link.textContent='Leave';document.body.prepend(link);}""")
+        page.locator('#leave-test').click()
+        page.wait_for_function("location.search === '?leave-test=1'")
+        assert not dialogs, dialogs
+        # WebKit's automated Page.close(run_before_unload=True) does not
+        # emit close even on a blank page. A script-opened tab can instead
+        # be closed by a user-activated window.close().
+        closing=page
+        if touch:
+            page.evaluate("""()=>{const button=document.createElement('button');
+                button.id='open-close-test';button.textContent='Open close test';
+                button.onclick=()=>window.open('index.html?close-test=1','_blank');
+                document.body.prepend(button);}""")
+            with page.expect_popup() as event:
+                page.locator('#open-close-test').click()
+            closing=event.value
+            closing.on('dialog', unexpected_dialog)
+        closing.wait_for_function("window.angular && angular.element(document.documentElement).injector()")
+        closing.evaluate("""tracks=>{
+            angular.element(document.documentElement).injector().get('player').queue=tracks;
+            const button=document.createElement('button');
+            button.id='close-test';button.textContent='Close test';document.body.prepend(button);
+        }""", tracks)
+        assert closing.evaluate('window.onbeforeunload === null')
+        if touch:
+            closing.locator('#close-test').evaluate("el=>el.onclick=()=>window.close()")
+            with closing.expect_event('close'):
+                closing.locator('#close-test').click()
+        else:
+            closing.locator('#close-test').click()
+            with closing.expect_event('close'):
+                closing.close(run_before_unload=True)
+        assert not dialogs, dialogs
+        print('Populated queue: reload, navigation and tab close without beforeunload PASS',flush=True)
 
 
 def main():
