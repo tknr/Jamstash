@@ -24,6 +24,9 @@ for (const bpm of [80, 90, 100, 112, 120, 123.45, 126, 128, 132, 140, 150, 165, 
     const result = analyse([pcm,pcm], rate);
     console.log(bpm, result.bpm);
     assert.ok(Math.abs(result.bpm - bpm) < 0.15);
+    assert.ok(result.grid, `Missing grid at ${bpm} BPM`);
+    const nearest = require("../app/player/dj-beatgrid").nearest(result.grid, 1.217);
+    assert.ok(Math.abs(nearest.time - 1.217) < 0.025);
     assert.equal(result.peaks.length,1600);
     assert.equal(result.detail.length,3200);
     assert.ok(Math.max(...result.detail)>200);
@@ -54,5 +57,11 @@ assert.equal(retry.bpm,174);
 assert.equal(retry.windowStart,90);
 assert.equal(retry.peaks.length,1600);
 assert.equal(retry.seconds,180);
-assert.equal(retry.scanVersion,2);
+assert.equal(retry.scanVersion,4);
+assert.ok(retry.grid, "Mid-track BPM should also have beat grid");
+const gridApi = require('../app/player/dj-beatgrid');
+for (let beat of [0, 30, 80]) {
+    const time = 90 + 1.217 + beat * 60 / 174;
+    assert.ok(Math.abs(gridApi.nearest(retry.grid,time).time - time) < 0.025);
+}
 console.log('Analysis tests passed');

@@ -63,7 +63,7 @@
         return new Promise(function (resolve, reject) {
             if (job.cancelled) { reject(Error('Cancelled')); return; }
             job.progress('Finding beats…');
-            var worker = new Worker('player/dj-worker.js?v=022');
+            var worker = new Worker('player/dj-worker.js?v=0212r1');
             job.worker = worker;
             job.reject = reject;
             worker.onmessage = function (event) { resolve(event.data); };

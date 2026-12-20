@@ -1,4 +1,4 @@
-/* DJ 0.2.11 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.12-r1 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -214,6 +214,15 @@
             '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i><span class="dj-seek-target" hidden></span></div>' +
             '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
             '<button class="dj-use" hidden>Use BPM</button><button class="dj-scan">Scan</button></div>' +
+            '<div class="dj-grid-tools" role="group" aria-label="Beat Grid editing">' +
+            '<button class="grid-toggle" aria-pressed="true">GRID ON</button>' +
+            '<button class="grid-set" title="Set current position as confirmed bar beat 1">SET 1</button>' +
+            '<button class="grid-left" title="Move grid 10 ms earlier">◀ 10ms</button>' +
+            '<button class="grid-right" title="Move grid 10 ms later">10ms ▶</button>' +
+            '<button class="grid-slower" title="Decrease grid BPM by 0.01">BPM −</button>' +
+            '<button class="grid-faster" title="Increase grid BPM by 0.01">BPM +</button>' +
+            '<button class="grid-auto" title="Restore analysed BPM and beat phase">AUTO</button>' +
+            '<output class="grid-info" aria-live="polite">No grid</output></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
             '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
             '<button class="hold">CUE</button><span class="mark"></span></div>' +
@@ -910,6 +919,21 @@
                 var right = Math.round(((n + 1) * size - start * hz) * px);
                 pen.drawImage(tile(n), left, 0, right - left, h);
             }
+            // Stable, source-time grid; use CSS-pixel spacing across DPR
+            // and zoom changes. Bar lines and beats have distinct weights.
+            if (marks && marks.grid && marks.gridVisible !== false && window.JamstashBeatGrid) {
+                var deviceScale = (baseWidth || w) / (host.clientWidth || baseWidth || w);
+                window.JamstashBeatGrid.visible(marks.grid, Math.max(0, start),
+                    Math.min(data.seconds, start + w / scale),
+                    (Math.min(data.seconds, start + w / scale) - Math.max(0, start)) * scale / deviceScale,
+                    7, false, function (time, ordinal, first) {
+                        var x = Math.round((time - start) * scale);
+                        pen.fillStyle = first ? 'rgba(255,117,103,.9)' : 'rgba(224,240,250,.48)';
+                        pen.fillRect(x, first ? 0 : h * 0.12, Math.max(1, Math.round(deviceScale)),
+                            first ? h : h * 0.76);
+                        if (first) { pen.fillRect(x, 0, Math.max(2, Math.round(3 * deviceScale)), h * 0.17); }
+                    });
+            }
             pen.fillStyle = '#ffe179';
             function line(time) {
                 if (time != null) { pen.fillRect((time - start) * scale, 0, 2, h); }
@@ -1073,7 +1097,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.11</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.12-r1</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -1341,6 +1365,7 @@
                 var lane = host.querySelector('.mx-scope');
                 var ratio = Math.min(2, window.devicePixelRatio || 1);
                 needleWidth = wave.clientWidth || 0;
+                if (marks && marks.analysis && needleWidth !== overviewWidth) { plot(marks.analysis); }
                 if (lane.clientWidth && lane.clientHeight) {
                     var w = Math.min(1600, Math.round(lane.clientWidth * ratio));
                     var h = Math.min(360, Math.round(lane.clientHeight * ratio));
@@ -1370,10 +1395,13 @@
                     }
                 });
             }
+            var overviewWidth;
             function plot(data) {
                 var pen = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+                var visibleWidth = wave.clientWidth || 0;
+                overviewWidth = visibleWidth;
                 pen.clearRect(0, 0, w, h);
-                if (!data) { return; }
+                if (!data || !data.peaks) { return; }
                 var peaks = data.peaks;
                 var gradient = pen.createLinearGradient(0, 0, 0, h);
                 gradient.addColorStop(0, index ? '#ff942e' : '#23bacb');
@@ -1386,6 +1414,16 @@
                     var height = Math.max(1, Math.round(amplitude * (h - 10)));
                     pen.fillRect(x, (h - height) / 2, 1.65, height);
                 }
+                // Overview is navigation, not a fine beat ruler. Display
+                // only sparse, bar-aligned ticks along the top edge.
+                if (marks && marks.grid && marks.gridVisible !== false && window.JamstashBeatGrid) {
+                    window.JamstashBeatGrid.visible(marks.grid, 0, data.seconds, visibleWidth,
+                        12, true, function (time) {
+                            var pos = time / data.seconds * w;
+                            pen.fillStyle = 'rgba(255,117,103,.95)';
+                            pen.fillRect(Math.round(pos), 0, Math.max(1, Math.round(w / visibleWidth)), h * 0.28);
+                        });
+                }
             }
             function showEstimate() {
                 var estimate = marks.analysis.bpm;
@@ -1395,6 +1433,70 @@
                 }
                 use.hidden = !estimate || Number(bpm.value) === estimate;
             }
+            var gridApi = window.JamstashBeatGrid;
+            var gridToggle = get('grid-toggle'), gridSet = get('grid-set');
+            var gridInfo = get('grid-info');
+            function gridState() {
+                if (!marks) { return; }
+                var g = gridApi.normalize(marks.grid);
+                var shown = marks.gridVisible !== false;
+                gridToggle.textContent = shown ? 'GRID ON' : 'GRID OFF';
+                gridToggle.setAttribute('aria-pressed', String(shown));
+                gridToggle.disabled = !g;
+                ['grid-left', 'grid-right', 'grid-slower', 'grid-faster'].forEach(function (name) {
+                    get(name).disabled = !g;
+                });
+                gridSet.disabled = !seekState() || !(Number(bpm.value) > 0);
+                get('grid-auto').disabled = !(marks.analysis && marks.analysis.grid);
+                gridInfo.textContent = g ? g.bpm.toFixed(2) + ' BPM · ' +
+                    (g.manual ? 'manual' : 'auto') + (g.manual ? ' · 1 @ ' : ' · 1? @ ') +
+                    (g.anchorSec < 0 ? '−' : '') + seekClock(Math.abs(g.anchorSec)) +
+                    (Math.abs(g.bpm - Number(bpm.value)) > 0.005 && Number(bpm.value) > 0 ?
+                        ' · deck ' + Number(bpm.value).toFixed(2) : '') : 'No grid';
+            }
+            function gridEdit(next) {
+                if (!marks || !next) { return; }
+                marks.grid = next;
+                save();
+            }
+            gridToggle.onclick = function () {
+                if (!marks || !marks.grid) { return; }
+                marks.gridVisible = marks.gridVisible === false;
+                save();
+            };
+            gridSet.onclick = function () {
+                var bpmNow = Number(bpm.value), state = seekState();
+                if (!state || !(bpmNow > 0)) { return; }
+                var next = gridApi.normalize({version: 1, bpm: bpmNow, anchorSec: state.time,
+                    beatsPerBar: 4, manual: true, confidence: 1});
+                if (!next || !bpm.validity.valid) { return; }
+                marks.bpm = bpmNow;
+                edited = true;
+                gridEdit(next);
+            };
+            [['grid-left', -0.01], ['grid-right', 0.01]].forEach(function (choice) {
+                get(choice[0]).onclick = function () { gridEdit(gridApi.shift(marks.grid, choice[1])); };
+            });
+            [['grid-slower', -0.01], ['grid-faster', 0.01]].forEach(function (choice) {
+                get(choice[0]).onclick = function () {
+                    var g = gridApi.normalize(marks.grid);
+                    if (!g) { return; }
+                    var next = Math.round((g.bpm + choice[1]) * 100) / 100;
+                    if (!(next >= 1 && next <= 999)) { return; }
+                    bpm.value = next;
+                    bpm.onchange();
+                };
+            });
+            get('grid-auto').onclick = function () {
+                if (!marks || !marks.analysis || !marks.analysis.grid) { return; }
+                marks.grid = gridApi.normalize(marks.analysis.grid);
+                if (marks.analysis.bpm) {
+                    bpm.value = marks.analysis.bpm;
+                    marks.bpm = marks.analysis.bpm;
+                    edited = false;
+                }
+                rate(); save(); showEstimate();
+            };
             function finishScan() {
                 cancelScan = null;
                 scan.textContent = 'Rescan';
@@ -1411,8 +1513,8 @@
                 if (!force && marks.analysis && Math.abs(marks.analysis.seconds - seconds) <= Math.max(2, seconds * 0.02)) {
                     plot(marks.analysis);
                     // A 0.2 miss gets one new scan. Preserve successful scans and manual BPM.
-                    if (marks.analysis.bpm || marks.analysis.scanVersion >= 2) {
-                        showEstimate(); return;
+                    if (marks.analysis.scanVersion >= 4) {
+                        showEstimate(); finishScan(); return;
                     }
                 }
                 if (!force && defer.checked && decks.some(function (d) { return d.running(); })) {
@@ -1430,12 +1532,17 @@
                     if (closed || token !== serial) { return; }
                     finishScan();
                     marks.analysis = data;
+                    if (!marks.grid || !marks.grid.manual) {
+                        marks.grid = gridApi.normalize(data.grid);
+                        // Do not stretch a detected beat phase to a different
+                        // stored/tag BPM. Use BPM or SET 1 applies a change explicitly.
+                    }
                     if (data.bpm && !edited && !bpm.value && !marks.bpm) {
                         bpm.value = data.bpm;
                         marks.bpm = data.bpm;
                         rate();
                     }
-                    plot(data); showEstimate(); save();
+                    showEstimate(); save();
                 }, function (reason) {
                     if (closed || token !== serial) { return; }
                     finishScan(); info.textContent = reason;
@@ -1448,7 +1555,12 @@
             use.onclick = function () {
                 if (!marks || !marks.analysis || !marks.analysis.bpm) { return; }
                 bpm.value = marks.analysis.bpm;
-                bpm.onchange();
+                if (!marks.grid || !marks.grid.manual) {
+                    marks.bpm = marks.analysis.bpm;
+                    marks.grid = gridApi.normalize(marks.analysis.grid);
+                    edited = false;
+                    rate(); save(); showEstimate();
+                } else { bpm.onchange(); }
             };
             function scaleBpm(multiplier) {
                 var value = Math.round(Number(bpm.value) * 100) * multiplier;
@@ -1499,7 +1611,9 @@
             }
             function drawMarks() {
                 flags();
+                gridState();
                 if (active) { painter(marks, span, true, seekTarget); }
+                if (marks.analysis) { plot(marks.analysis); }
                 get('mark').textContent = clock(marks.cue);
                 get('clearPad').classList.toggle('lit', clearing);
                 Array.prototype.forEach.call(pads, function (pad, i) {
@@ -1594,6 +1708,10 @@
                 store.read(key, function (saved) {
                     if (closed || serial !== token) { return; }
                     marks = saved || {cue: 0, hot: [], bpm: Number(song.bpm) || null};
+                    marks.grid = gridApi.normalize(marks.grid === undefined ? (marks.analysis && marks.analysis.grid) : marks.grid);
+                    if (marks.grid && !marks.grid.manual && marks.analysis && marks.analysis.grid) {
+                        marks.grid = gridApi.normalize(marks.analysis.grid);
+                    }
                     bpm.value = marks.bpm || '';
                     drawMarks(); rate(); ready();
                 });
@@ -1602,7 +1720,7 @@
                 if (marks && !audio.loading && !audio.error) {
                     engineStatus();
                     status.textContent = audio.readyState ? '' : 'Tap Play to load audio.';
-                    rate(); disable(false); render(); flags(); analyse(false);
+                    rate(); disable(false); render(); flags(); gridState(); analyse(false);
                 }
             }
             audio.onloadedmetadata = ready;
@@ -1686,7 +1804,9 @@
             bpm.onchange = function () {
                 if (!bpm.validity.valid) { bpm.value = ''; }
                 edited = true;
-                marks.bpm = Number(bpm.value) || null; save(); rate();
+                marks.bpm = Number(bpm.value) || null;
+                if (marks.grid) { marks.grid = marks.bpm ? gridApi.withBpm(marks.grid, marks.bpm) : null; }
+                save(); rate();
                 if (marks.analysis && !cancelScan) { showEstimate(); }
             };
             get('tap').onclick = function () {
@@ -1744,7 +1864,11 @@
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
                 engineStatus: engineStatus, preparePaused: function () { if (audio.paused) { rate(); } },
                 resize: resizeLane, overview: wave, lane: host.querySelector('.mx-scope'),
-                measure: function () { needleWidth = wave.clientWidth || 0; position(); },
+                measure: function () {
+                    needleWidth = wave.clientWidth || 0;
+                    if (marks && marks.analysis && needleWidth !== overviewWidth) { plot(marks.analysis); }
+                    position();
+                },
                 resumeScan: function () {
                     if (deferred) { deferred = requested = false; analyse(false); }
                 },

@@ -1,6 +1,9 @@
 /* Whole-track overview and steady-tempo estimator. No network access here. */
 'use strict';
 
+var beatGrid = typeof module !== 'undefined' && module.exports ?
+    require('./dj-beatgrid.js') : (importScripts('dj-beatgrid.js?v=0212r1'), self.JamstashBeatGrid);
+
 function analyse(channels, sampleRate) {
     var n = channels[0].length, bins = 1600;
     var peaks = new Uint8Array(bins), levels = new Float64Array(bins);
@@ -42,7 +45,7 @@ function analyse(channels, sampleRate) {
             detail[i / 2] = Math.round(255 * level * level);
         }
     }
-    var result = {detail: detail, peaks: peaks, bpm: null, scanVersion: 2, seconds: n / sampleRate};
+    var result = {detail: detail, peaks: peaks, bpm: null, scanVersion: 4, grid: null, seconds: n / sampleRate};
     if (frames < 8 * fps) { return result; }
 
     // Positive rises above a trailing local noise floor. Smooth over 15 ms.
@@ -58,6 +61,8 @@ function analyse(channels, sampleRate) {
     var match = estimate(env, fps);
     if (match) {
         result.bpm = match.bpm;
+        result.grid = beatGrid.detect(env, fps, match.bpm);
+        if (result.grid) { result.bpm = result.grid.bpm; }
         return result;
     }
 
@@ -72,6 +77,8 @@ function analyse(channels, sampleRate) {
             best = local;
             result.bpm = local.bpm;
             result.windowStart = start / fps;
+            result.grid = beatGrid.detect(env.subarray(start, start + size), fps, local.bpm, start / fps);
+            if (result.grid) { result.bpm = result.grid.bpm; }
         }
     });
     return result;

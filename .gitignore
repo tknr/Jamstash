@@ -10,5 +10,6 @@ yarn.lock
 .yarn
 .tmp
 /env
+/env-chromium159
 
 

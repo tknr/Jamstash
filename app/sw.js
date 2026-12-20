@@ -1,7 +1,7 @@
 /* Exact same-origin static resources only. No REST, audio, or credential URLs. */
 'use strict';
 const STATIC = /* BUILD_ASSETS */ [];
-const FALLBACK = ['./index.html', './manifest.webmanifest', './images/pwa-192.png', './images/pwa-512.png'];
+const FALLBACK = ['./index.html', './manifest.webmanifest', './images/pwa-180.png', './images/pwa-192.png', './images/pwa-512.png'];
 const ASSETS = STATIC.length ? STATIC : FALLBACK;
 const scopeURL = self.registration.scope;
 const allowed = new Set(ASSETS.map(path => new URL(path, scopeURL).href));
@@ -10,10 +10,10 @@ const version = /* BUILD_VERSION */ 'source-v1';
 const prefix = 'jamstash-shell:' + scopeURL + ':';
 const cacheName = prefix + version;
 self.addEventListener('install', event => {
-    event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(ASSETS)));
+    event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(ASSETS.map(path => new Request(new URL(path, scopeURL), {cache: 'reload'})))));
 });
 self.addEventListener('activate', event => {
-    event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith(prefix) && key !== cacheName).map(key => caches.delete(key)))));
+    event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith(prefix) && key !== cacheName).map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', event => {
     const request = event.request, url = new URL(request.url);

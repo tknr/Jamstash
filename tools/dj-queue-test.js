@@ -10,7 +10,12 @@ class Worker {
     constructor(url) {
         assert.match(url, /^player\/dj-worker\.js/);
         this.self = { postMessage: data => this.onmessage({data}) };
-        vm.runInNewContext(source('dj-worker.js'), {self:this.self});
+        const context = vm.createContext({self:this.self});
+        context.importScripts = url => {
+            assert.match(url, /^dj-beatgrid\.js\?v=/);
+            vm.runInContext(source(url.split('?')[0]), context);
+        };
+        vm.runInContext(source('dj-worker.js'), context);
     }
     postMessage(data) {
         events.push('worker');

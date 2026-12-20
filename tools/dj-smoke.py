@@ -28,7 +28,7 @@ AudioContext.prototype.createGain=function(){
   g.peak=function(){var a=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(a);return Math.max.apply(null,a)};
   return g;
 };
-</script><script src="dj-analysis.js"></script><script src="dj.js"></script>
+</script><script src="dj-analysis.js"></script><script src="dj-beatgrid.js"></script><script src="dj.js"></script>
 <script>angular.bootstrap(document,['jamstash.player.directive'])</script>
 """
 
@@ -39,11 +39,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
-    for src in ['app/player/dj-analysis.js', 'app/player/dj.js', 'app/player/dj.css', 'app/styles/Style.css',
+    for src in ['app/player/dj-analysis.js', 'app/player/dj-beatgrid.js', 'app/player/dj.js', 'app/player/dj.css', 'app/styles/Style.css',
                 'app/styles/Dark.css', 'app/styles/Mobile.css', 'bower_components/angular/angular.js']:
         shutil.copy(src, tmp)
     Path(tmp, 'player').mkdir()
     shutil.copy('app/player/dj-worker.js', Path(tmp,'player'))
+    shutil.copy('app/player/dj-beatgrid.js', Path(tmp,'player'))
     Path(tmp, 'index.html').write_text(html)
     with wave.open(str(Path(tmp, 'tone.wav')), 'wb') as f:
         f.setparams((1, 2, 44100, 0, 'NONE', 'raw'))
