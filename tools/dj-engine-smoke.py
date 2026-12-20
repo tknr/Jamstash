@@ -17,6 +17,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
+from browser_targets import browser_options, launch, verify_version
 
 ROOT = Path(__file__).resolve().parent.parent
 HTML = '''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -421,7 +422,11 @@ def smoke(page, tracks, actual, server):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--track-a');parser.add_argument('--track-b');parser.add_argument('--headed',action='store_true')
+    browser_options(parser, default=os.environ.get('DJ_BROWSER', 'webkit'))
     args=parser.parse_args()
+    # Keep the older direct-invocation executable override working.
+    if args.browser == 'chromium' and not args.chromium_path and os.environ.get('CHROMIUM'):
+        args.chromium_path = Path(os.environ['CHROMIUM'])
     if bool(args.track_a)!=bool(args.track_b):
         parser.error('Supply both --track-a and --track-b, or neither')
     with TemporaryDirectory() as folder, sync_playwright() as pw:
@@ -434,18 +439,14 @@ def main():
         (tmp/'index.html').write_text(HTML.replace('__TRACKS__',json.dumps(tracks)),encoding='utf-8')
         server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=folder))
         threading.Thread(target=server.serve_forever,daemon=True).start()
-        engine=os.environ.get('DJ_BROWSER','webkit'); launch={'headless':not args.headed}
-        if engine=='msedge':
-            engine='chromium'; launch['channel']='msedge'
-        if engine=='chromium' and os.environ.get('CHROMIUM'):
-            launch['executable_path']=os.environ['CHROMIUM']
         try:
-            browser=getattr(pw,engine).launch(**launch)
-            print(f'{engine} {browser.version}; media={"MP3" if args.track_a else "generated WAV"}',flush=True)
+            browser=launch(pw,args,headless=not args.headed)
+            print(f'{args.browser} {browser.version}; media={"MP3" if args.track_a else "generated WAV"}',flush=True)
             page=browser.new_page(viewport={'width':1366,'height':768});page.set_default_timeout(15000)
             errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(f'http://127.0.0.1:{server.server_port}/')
             try:
+                verify_version(browser,args,page)
                 smoke(page,tracks,bool(args.track_a),server);assert not errors,errors
                 print('DJ engine smoke PASS',flush=True)
             except Exception:

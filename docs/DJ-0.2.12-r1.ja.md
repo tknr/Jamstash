@@ -38,36 +38,35 @@
 ## リリース前テスト
 
 Python Playwright 1.66.1（Firefox 162.0.1、WebKit 27.2）を使用。
-Microsoft Edge 159.0.4402.72 は通常、インストール済みの正規ブラウザを
-`channel="msedge"` で起動する。別パスの場合は
+Microsoft Edge 159.0.4402.72 の正規ブラウザを使用する場合は、
+インストール済みのブラウザを `channel="msedge"` で起動する。別パスの場合は
 `DJ_EDGE_PATH=/path/to/msedge` を指定。バージョンにズレがあれば失敗する。
 ユーザー承認済みの代替として、同じChromiumメジャーバージョンの
 Chromium 159.0.8154.6（Playwright 1.65.3）を利用できる。
 Edge固有の機能・ポリシーやUIはこの代替テストの対象外。
 
-UbuntuでPlaywrightのブラウザと依存ライブラリを用意し、
-Edgeを別途インストールした上で次を実行する。
+Ubuntuでは以下のコマンドだけで、Firefox / WebKit / Chromium 159 の
+インストールと回帰テストができる（ChromiumはEdgeの承認済み代替）。
 
 ```bash
 ./install_webkit.sh
 ./run_dj_beatgrid_release.sh
+./run_dj_engine_smoke.sh --headless
 ```
 
-Chromium代替テストを使う場合:
+インストーラーは `env/` にPlaywright 1.66.1、`env-chromium159/` に
+Playwright 1.65.3を用意し、ブラウザと依存ライブラリもインストールする。
+既存の有効な仮想環境は再利用する。
+リリーステストはFirefox、WebKit、ChromiumでBeat Grid/PWAを検証し、
+engine smokeはWebKit、Chromiumで音声エンジンを検証する。
+engine smokeの `--headless` を省くとWebKitのみ従来通りGUIで起動し、
+Chromiumは常にheadless shellを使用する。
 
-```bash
-python3 -m venv env-chromium159
-env-chromium159/bin/pip install playwright==1.65.3
-env-chromium159/bin/python -m playwright install --with-deps --only-shell chromium
-DJ_EDGE_BROWSER=chromium \
-  DJ_CHROMIUM_PYTHON="$PWD/env-chromium159/bin/python" \
-  ./run_dj_beatgrid_release.sh
-```
-
-標準のブラウザを別途取得したChromium 159.0.8154.6 headless shellに
-置き換える場合は、上記の実行時に `DJ_CHROMIUM_PATH=/path/to/chrome-headless-shell`
-も指定する。正規Edgeと代替Chromiumのいずれの場合も、指定したバージョンを
-実行時に照合する。Firefox/WebKitは同じPlaywright 1.66.1環境を使う。
+正規Edgeを別途インストールして使用する場合に限り、
+`DJ_EDGE_BROWSER=msedge` を指定する。別の仮想環境やブラウザ実行ファイルを
+使う場合も、従来の `DJ_PYTHON`、`DJ_CHROMIUM_PYTHON`、
+`DJ_EDGE_PATH`、`DJ_CHROMIUM_PATH` による上書きを利用できる。
+いずれの場合も実ブラウザのバージョンを照合する。
 
 ローカルHTTPS・サブディレクトリ配信・生成WAVを使用して、
 Gruntのdist上のAngularアプリを開き、実Workerによる解析（古いキャッシュの

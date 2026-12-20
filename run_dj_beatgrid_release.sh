@@ -3,16 +3,19 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 PYTHON="${DJ_PYTHON:-$PWD/env/bin/python}"
-EDGE_BROWSER="${DJ_EDGE_BROWSER:-msedge}"
+EDGE_BROWSER="${DJ_EDGE_BROWSER:-chromium}"
+CHROMIUM_PYTHON="${DJ_CHROMIUM_PYTHON:-$PWD/env-chromium159/bin/python}"
 if [[ ! -x "$PYTHON" ]]; then
-  echo "Run ./install_webkit.sh first; install Edge stable separately." >&2
+  echo "Run ./install_webkit.sh first." >&2
   exit 1
 fi
 case "$EDGE_BROWSER" in
   msedge) ;;
   chromium)
-    : "${DJ_CHROMIUM_PYTHON:?Set DJ_CHROMIUM_PYTHON to the Playwright 1.65.3 Python environment}"
-    [[ -x "$DJ_CHROMIUM_PYTHON" ]] || exit 1
+    if [[ ! -x "$CHROMIUM_PYTHON" ]]; then
+      echo "Run ./install_webkit.sh first; Chromium 159 environment is missing." >&2
+      exit 1
+    fi
     echo "Edge proxy selected: Chromium 159.0.8154.6 (not branded Edge)"
     ;;
   *) echo 'DJ_EDGE_BROWSER must be msedge or chromium' >&2; exit 1 ;;
@@ -29,7 +32,7 @@ for browser in firefox webkit "$EDGE_BROWSER"; do
   if [[ "$browser" == msedge && -n "${DJ_EDGE_PATH:-}" ]]; then
     args+=(--edge-path "$DJ_EDGE_PATH")
   elif [[ "$browser" == chromium ]]; then
-    py="$DJ_CHROMIUM_PYTHON"
+    py="$CHROMIUM_PYTHON"
     if [[ -n "${DJ_CHROMIUM_PATH:-}" ]]; then
       args+=(--chromium-path "$DJ_CHROMIUM_PATH")
     fi
