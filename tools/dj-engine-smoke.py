@@ -409,6 +409,33 @@ def smoke(page, tracks, actual, server):
             page.wait_for_function('gains[2].peak()>0.001')
     b.locator('.play').click()
     print('PCM Key lock and live replacement A → B / B → A passed',flush=True)
+    # Use a known manual grid on generated tones. A burst must retain all
+    # requested jumps without allocating one Worklet/source for every click.
+    for deck in (a,b):
+        if not deck.locator('.load').is_enabled():
+            deck.locator('.play').click()
+        deck.locator('.seek').evaluate("el=>{el.value=5;el.oninput();el.onchange()}")
+        deck.locator('.grid-set').click()
+        deck.locator('.dj-quantize').click()
+        deck.locator('.dj-jump-size').select_option('1')
+        assert deck.locator('.dj-quantize').get_attribute('aria-pressed')=='true'
+        deck.locator('.play').click()
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    peer=page.evaluate('nodes.length-1')
+    count=page.evaluate('nodes.length')
+    a.locator('.dj-jump-forward').evaluate("""el=>{
+        const back=el.parentElement.querySelector('.dj-jump-back');
+        for(let i=0;i<16;i++)el.click();
+        for(let i=0;i<16;i++)back.click();
+    }""")
+    page.wait_for_timeout(120)
+    assert page.evaluate('n=>nodes[n].stops===0',peer)
+    assert 1 <= page.evaluate('nodes.length')-count <= 3
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    assert abs(float(a.locator('.dj-wave').get_attribute('aria-valuenow'))-5)<1
+    assert page.evaluate('nodes.filter(n=>n.starts&&!n.stops).length===2')
+    print('Locked PCM burst: 32 beat jumps, bounded voice allocation, peer continuity PASS',flush=True)
+    b.locator('.play').click()
     a.locator('.dj-scan').click()
     page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[0];
         return d.querySelector('.dj-scan').textContent==='Rescan' &&

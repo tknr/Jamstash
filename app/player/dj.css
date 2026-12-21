@@ -333,3 +333,38 @@
     #jam-dj .mx-tools .dj-level-label span::after { content: "Lvl"; font-size: 11px; }
     #jam-dj .mx-tools strong { font-size: 11px; }
 }
+
+/* Beat transport is shared between Controls and Mix. In landscape use the
+   previously empty center of the Sync row, without expanding the screen. */
+#jam-dj .dj-beat-tools { gap: 4px; flex-wrap: nowrap; }
+#jam-dj .dj-beat-tools button, #jam-dj .dj-beat-tools select { flex: 1 1 0; min-width: 0; }
+#jam-dj .dj-beat-tools button:disabled, #jam-dj .dj-beat-tools select:disabled { opacity: .45; cursor: default; }
+#jam-dj .mx-beat-tools { grid-column: var(--lane); grid-row: 2; min-width: 0; }
+#jam-dj .mx-A .mx-beat-tools { grid-column: 2 / 4; }
+#jam-dj .mx-B .mx-beat-tools { grid-column: 4 / 6; }
+#jam-dj .mx-stage .dj-beat-tools { width: 100%; height: 100%; }
+#jam-dj .mx-stage .dj-beat-tools button, #jam-dj .mx-stage .dj-beat-tools select {
+    height: 100%; min-height: 0; padding: 0 3px; font-size: 13px;
+}
+#jam-dj .mx-stage .dj-beat-tools select { text-align: center; }
+@media (max-width: 579px), (orientation: portrait) and (max-width: 900px) {
+    #jam-dj .mx-stage {
+        grid-template-rows: 76px minmax(96px,1.65fr) minmax(32px,1fr) minmax(32px,1fr) 40px 40px 50px 44px 40px;
+    }
+    #jam-dj .mx-A .mx-beat-tools, #jam-dj .mx-B .mx-beat-tools { grid-column: var(--half); grid-row: 9; }
+}
+#jam-dj .mx-panel { height: 32px; padding: 0 3px; font-size: 13px; }
+#jam-dj .dj-beat-tools { flex-wrap: wrap; }
+#jam-dj .dj-beat-tools .dj-quantize { flex: 0 0 44px; }
+#jam-dj .dj-jump-tools { flex: 1; flex-wrap: nowrap; }
+#jam-dj .dj-hot-tools { flex: 1 1 100%; flex-wrap: nowrap; }
+#jam-dj .mx-stage .dj-beat-tools { flex-wrap: nowrap; }
+#jam-dj .mx-stage .dj-beat-tools .dj-quantize { flex: 0 0 24%; }
+#jam-dj .mx-stage .dj-jump-tools, #jam-dj .mx-stage .dj-hot-tools { flex: 1; height: 100%; }
+#jam-dj .mx-stage[data-panel=jump] .dj-hot-tools,
+#jam-dj .mx-stage[data-panel=hot] .dj-jump-tools,
+#jam-dj .mx-stage .clearPad { display: none; }
+@media (max-width: 579px) {
+    #jam-dj .mx-panel { max-width: 60px; font-size: 12px; }
+    #jam-dj .mx-stage .dj-beat-tools .dj-quantize { flex-basis: 20%; }
+}

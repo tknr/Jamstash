@@ -94,7 +94,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.12-r2' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.13' in page.locator('#jam-dj header b').inner_text()
     assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
 
@@ -191,6 +191,43 @@ def test(page, url, tracks, source, touch, screenshot):
     b = state(page, 1, 'm.bpm===m.grid.bpm')
     assert not b['grid']['manual']
     a = page.locator('#jam-dj section').nth(0)
+    # Quantize is deck-local. The exact saved positions are source-time
+    # beat coordinates, even if the other deck's tag BPM is different.
+    def set_position(deck, t):
+        deck.locator('.seek').evaluate("(el,t)=>{el.value=t;el.oninput();el.onchange()}", str(t))
+        page.wait_for_function("([i,t])=>Math.abs(+document.querySelectorAll('#jam-dj section .dj-wave')[i].getAttribute('aria-valuenow')-t)<.03",
+                               arg=[0 if deck==a else 1,t])
+    assert a.locator('.dj-jump-size option').evaluate_all('o=>o.map(x=>+x.value)') == [1,2,4,8,16,32,64]
+    assert a.locator('.dj-quantize').get_attribute('aria-pressed') == 'false'
+    set_position(a,5.43)
+    press(a.locator('.dj-quantize'))
+    assert control(page,1,'.dj-quantize').get_attribute('aria-pressed') == 'false'
+    press(a.locator('.set'))
+    press(a.locator('.pad').nth(1))
+    snapped = state(page,0,'m.hot[1]!=null')
+    near(snapped['cue'], phase(snapped['grid'],5.43), .001)
+    near(snapped['hot'][1], snapped['cue'], .001)
+    a.locator('.dj-jump-size').select_option('4')
+    press(a.locator('.dj-jump-forward'))
+    target=snapped['cue']+4*60/snapped['grid']['bpm']
+    page.wait_for_function("t=>Math.abs(+document.querySelector('#jam-dj section .dj-wave').getAttribute('aria-valuenow')-t)<.03", arg=target)
+    press(a.locator('.dj-jump-back'))
+    page.wait_for_function("t=>Math.abs(+document.querySelector('#jam-dj section .dj-wave').getAttribute('aria-valuenow')-t)<.03", arg=snapped['cue'])
+    press(a.locator('.dj-quantize'))
+    set_position(a,5.43)
+    press(a.locator('.dj-jump-forward'))
+    page.wait_for_function("Math.abs(+document.querySelector('#jam-dj section .dj-wave').getAttribute('aria-valuenow')-7.43)<.03")
+    # Exact same per-deck controls and per-deck jump selection in Mix.
+    a.locator('.dj-quantize').evaluate("el=>el.dataset.shared='quantize'")
+    press(page.locator('.mx-mode'))
+    assert page.locator('.mx-A .dj-quantize').get_attribute('data-shared') == 'quantize'
+    assert page.locator('.mx-A .dj-jump-size').input_value()=='4'
+    page.locator('.mx-panel').select_option('hot')
+    assert page.locator('.mx-A .pad').count()==4 and page.locator('.mx-A .pad').first.is_visible()
+    assert not page.locator('.mx-A .dj-jump-forward').is_visible()
+    page.locator('.mx-panel').select_option('jump')
+    press(page.locator('.mx-mode'))
+    print('Deck Quantize, CUE/Hot Cue, Beat Jump 1–64 and switchable Mix panel PASS',flush=True)
     # Compare real raster output to verify the toggle, not only label changes.
     a.locator('.dj-wave').scroll_into_view_if_needed()
     before = a.locator('canvas.dj-peaks').evaluate('c=>c.toDataURL()')
@@ -298,7 +335,7 @@ def test(page, url, tracks, source, touch, screenshot):
         page.wait_for_function("""()=>{let d=document.querySelector('#jam-dj.mx-open');
             return d && d.querySelector('.mx-A .mx-scope').clientWidth>0;}""")
         assert page.locator('#jam-dj.mx-open').evaluate("""d=>{
-            return [...d.querySelectorAll('.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross,.mx-tools input,.mx-tools label')].every(n=>{
+            return [...d.querySelectorAll('.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross,.mx-tools input,.mx-tools label,.mx-beat-tools .dj-quantize,.mx-beat-tools .dj-jump-tools button,.mx-beat-tools .dj-jump-size')].every(n=>{
                 const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;
             });
         }"""), (width,height)

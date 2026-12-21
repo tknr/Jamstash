@@ -1,4 +1,4 @@
-/* DJ 0.2.12-r1 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.13 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -223,11 +223,18 @@
             '<button class="grid-faster" title="Increase grid BPM by 0.01">BPM +</button>' +
             '<button class="grid-auto" title="Restore analysed BPM and beat phase">AUTO</button>' +
             '<output class="grid-info" aria-live="polite">No grid</output></div>' +
+            '<div class="dj-beat-tools" role="group" aria-label="Deck ' + side + ' beat tools">' +
+            '<button class="dj-quantize" aria-label="Deck ' + side + ' Quantize" aria-pressed="false" title="Snap cue positions and beat jumps">Q</button>' +
+            '<div class="dj-jump-tools"><button class="dj-jump-back" aria-label="Deck ' + side + ' jump backward">−</button>' +
+            '<select class="dj-jump-size" aria-label="Deck ' + side + ' beat jump size">' +
+            '<option value="1">1</option><option value="2">2</option><option value="4" selected>4</option>' +
+            '<option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select>' +
+            '<button class="dj-jump-forward" aria-label="Deck ' + side + ' jump forward">+</button></div>' +
+            '<div class="dj-hot-tools"><button class="pad">1</button><button class="pad">2</button>' +
+            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
             '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
             '<button class="hold">CUE</button><span class="mark"></span></div>' +
-            '<div><button class="pad">1</button><button class="pad">2</button>' +
-            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
             '<div><label>Original BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
             '<button class="dj-half" aria-label="Halve original BPM">÷2</button>' +
             '<button class="dj-double" aria-label="Double original BPM">×2</button>' +
@@ -248,7 +255,7 @@
             '<div class="mx-overview"></div><div class="mx-alert"></div></div>' +
             '<div class="mx-side"><div class="mx-dial"><span class="mx-clock"></span></div>' +
             '<div class="mx-fader"></div></div>' +
-            '<div class="mx-sync"></div><div class="mx-bend"></div>' +
+            '<div class="mx-sync"></div><div class="mx-beat-tools"></div><div class="mx-bend"></div>' +
             '<div class="mx-cue"></div><div class="mx-play"></div>' +
             '<div class="mx-scope" role="slider" tabindex="-1" aria-label="Fine seek" title="Drag the waveform to adjust position; release to apply"><canvas width="1200" height="164"></canvas>' +
             '<span class="mx-badge">' + side + '</span><span class="mx-note"></span><span class="dj-seek-target" hidden></span></div>' +
@@ -535,10 +542,13 @@
             }
             // At most one retiring voice per deck; no second decoded buffer.
             if (soft && oldEnvelope && ctx.state === 'running') {
-                var now = ctx.currentTime, end = now + 0.008, timeout;
+                // Key Lock buffers about 24 ms of input before output. Hold
+                // the outgoing voice until the incoming processor is audible.
+                var now = ctx.currentTime, delay = oldProcessor ? 0.024 : 0, end = now + delay + 0.008, timeout;
                 try {
                     oldEnvelope.gain.cancelScheduledValues(now);
                     oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now);
+                    if (delay) { oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now + delay); }
                     oldEnvelope.gain.linearRampToValueAtTime(0, end);
                     var finish = function (force) {
                         if (retired !== finish) { return; }
@@ -634,8 +644,10 @@
             anchor = ctx.currentTime;
             try {
                 if (soft) {
+                    var fadeDelay = processor ? 0.024 : 0;
                     envelope.gain.setValueAtTime(0, anchor);
-                    envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+                    if (fadeDelay) { envelope.gain.setValueAtTime(0, anchor + fadeDelay); }
+                    envelope.gain.linearRampToValueAtTime(1, anchor + fadeDelay + 0.008);
                 }
                 node.playbackRate.setValueAtTime(speed, anchor);
                 if (processor) {
@@ -1097,8 +1109,9 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.12-r2</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.13</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+            '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option></select>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div>' +
@@ -1119,7 +1132,9 @@
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
         var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
-        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode');
+        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode'), panel = dialog.querySelector('.mx-panel');
+        stage.dataset.panel = panel.value;
+        panel.onchange = function () { stage.dataset.panel = panel.value; };
         var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
         var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
@@ -1231,6 +1246,7 @@
             moveTo('dial', 'percent tempo');
             moveTo('fader', 'pitch');
             moveTo('sync', 'sync');
+            moveTo('beat-tools', 'dj-beat-tools');
             moveTo('bend', 'minus plus');
             moveTo('cue', 'set hold');
             moveTo('play', 'play');
@@ -1242,6 +1258,11 @@
                 ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
                     get(name).disabled = disabled;
                 });
+                Array.prototype.forEach.call(pads, function (pad) { pad.disabled = disabled; });
+                get('clearPad').disabled = disabled;
+                if (disabled) {
+                    ['dj-quantize','dj-jump-back','dj-jump-size','dj-jump-forward'].forEach(function (name) { get(name).disabled = true; });
+                }
                 // Key Lock moves out of the fieldset in Mix; preserve its disabled state.
                 lock.disabled = disabled || !audio.lockSupported || (audio.mode === 'pcm' && running());
             }
@@ -1330,6 +1351,7 @@
                 if (hadPreview && !closed) { position(); updateTime(); }
             }
             function cancelSeek() {
+                cancelBeatJump();
                 rangePointer = null;
                 cancelGestures.forEach(function (cancel) { cancel(); });
                 clearSeek();
@@ -1446,7 +1468,55 @@
             var gridApi = window.JamstashBeatGrid;
             var gridToggle = get('grid-toggle'), gridSet = get('grid-set');
             var gridInfo = get('grid-info');
+            var quantize = false, quantizeButton = get('dj-quantize'), jumpSize = get('dj-jump-size');
+            function beatToolsState() {
+                var available = !field.disabled && !!seekState() && !!gridApi.normalize(marks && marks.grid);
+                quantizeButton.disabled = !available;
+                quantizeButton.setAttribute('aria-pressed', String(quantize));
+                quantizeButton.classList.toggle('lit', quantize && available);
+                quantizeButton.title = available ? 'Quantize ' + (quantize ? 'ON' : 'OFF') : 'Set or analyse a Beat Grid first';
+                jumpSize.disabled = !available;
+                get('dj-jump-back').disabled = get('dj-jump-forward').disabled = !available;
+            }
+            function cuePosition(time) {
+                var t = quantize && marks && gridApi.snap(marks.grid, time, audio.duration);
+                return typeof t === 'number' ? t : time;
+            }
+            quantizeButton.onclick = function () {
+                if (!quantizeButton.disabled) { quantize = !quantize; beatToolsState(); }
+            };
+            // Keep at most one pending jump while a locked PCM crossfade
+            // warms up. Accumulate all requested beats, not just the last click.
+            var pendingJump = null, jumpTimer = null, lastJump = -Infinity;
+            function cancelBeatJump() {
+                clearTimeout(jumpTimer); jumpTimer = pendingJump = null;
+            }
+            function applyBeatJump(target) {
+                cancelBeatJump();
+                lastJump = performance.now();
+                if (jump(target, true)) { updateTime(); }
+            }
+            function beatJump(direction) {
+                var state = seekState();
+                if (!state || field.disabled || !marks.grid) { return; }
+                var target = gridApi.jumpTarget(marks.grid, pendingJump == null ? state.time : pendingJump,
+                    direction * Number(jumpSize.value), state.seconds, quantize);
+                if (target == null) { return; }
+                var wait = 40 - (performance.now() - lastJump);
+                if (audio.mode === 'pcm' && running() && lock.checked && wait > 0) {
+                    pendingJump = target;
+                    if (jumpTimer == null) {
+                        jumpTimer = setTimeout(function () {
+                            if (pendingJump != null && !closed && seekState()) { applyBeatJump(pendingJump); }
+                            else { cancelBeatJump(); }
+                        }, wait);
+                    }
+                } else { applyBeatJump(target); }
+            }
+            get('dj-jump-back').onclick = function () { beatJump(-1); };
+            get('dj-jump-forward').onclick = function () { beatJump(1); };
             function gridState() {
+                beatToolsState();
                 if (!marks) { return; }
                 var g = gridApi.normalize(marks.grid);
                 var shown = marks.gridVisible !== false;
@@ -1466,6 +1536,7 @@
             }
             function gridEdit(next) {
                 if (!marks || !next) { return; }
+                cancelBeatJump();
                 marks.grid = next;
                 save();
             }
@@ -1499,6 +1570,7 @@
             });
             get('grid-auto').onclick = function () {
                 if (!marks || !marks.analysis || !marks.analysis.grid) { return; }
+                cancelBeatJump();
                 marks.grid = gridApi.normalize(marks.analysis.grid);
                 if (marks.analysis.bpm) {
                     bpm.value = marks.analysis.bpm;
@@ -1613,6 +1685,7 @@
             }
             function render() {
                 engineStatus();
+                beatToolsState();
                 get('load').disabled = !list.length || running();
                 updateTime();
                 var label = preview || audio.paused ? 'Play' : 'Pause';
@@ -1788,7 +1861,7 @@
                 if (preview) { preview = false; render(); }
                 else if (audio.paused) { start(stamp); } else { stop(); }
             }, function () { if (!closed && wanted && running()) { clockGuard.warmUp(); } }));
-            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = audio.currentTime; save(); };
+            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = cuePosition(audio.currentTime); save(); };
             releases.push(hold(get('hold'), function (stamp) {
                 var paused = audio.paused;
                 if (paused && audio.mode === 'pcm' && seekState() && isFinite(marks.cue)) {
@@ -1804,7 +1877,7 @@
                     var stamp = inputTime(event);
                     cancelSeek(); if (!seekState()) { return; }
                     if (clearing) { marks.hot[i] = null; clearing = false; save(); }
-                    else if (marks.hot[i] == null) { marks.hot[i] = audio.currentTime; save(); }
+                    else if (marks.hot[i] == null) { marks.hot[i] = cuePosition(audio.currentTime); save(); }
                     else if (audio.mode === 'pcm' && audio.paused && isFinite(marks.hot[i])) {
                         preview = false; start(stamp, marks.hot[i]);
                     } else if (jump(marks.hot[i])) { preview = false; start(stamp); }
@@ -1812,6 +1885,7 @@
             });
             bpm.oninput = function () { edited = true; rate(); };
             bpm.onchange = function () {
+                cancelBeatJump();
                 if (!bpm.validity.valid) { bpm.value = ''; }
                 edited = true;
                 marks.bpm = Number(bpm.value) || null;
@@ -1886,6 +1960,7 @@
                 gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
                 update: function (id, data) {
                     if (key !== id || !marks) { return; }
+                    cancelBeatJump();
                     marks = data;
                     if (document.activeElement !== bpm) { bpm.value = marks.bpm || ''; }
                     if (marks.analysis && !cancelScan) { plot(marks.analysis); showEstimate(); }
@@ -1919,7 +1994,7 @@
             clockLoop.stop();
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
-            zoom.hidden = !active;
+            zoom.hidden = panel.hidden = !active;
             mode.textContent = active ? 'Controls' : 'Mix';
             crossSlot(active);
             monitorSlot(active);
