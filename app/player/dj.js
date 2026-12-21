@@ -771,7 +771,11 @@
                         if (timedOut) { throw Error('Preload timed out'); }
                         if (selected === 'local') {
                             objectUrl = URL.createObjectURL(blob);
-                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load(); return;
+                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load();
+                            // The complete Blob is ready even if the browser
+                            // defers media metadata until a Play gesture.
+                            // Enable Play; seekState still requires metadata.
+                            emit('ready'); return;
                         }
                         progress('Decoding PCM…');
                         return blob.arrayBuffer().then(function (bytes) {
@@ -1493,8 +1497,10 @@
             }
             function applyBeatJump(target) {
                 cancelBeatJump();
-                lastJump = performance.now();
                 if (jump(target, true)) { updateTime(); }
+                // Count from the completed operation, not its start: a slow
+                // waveform redraw must not bypass the audio crossfade gate.
+                lastJump = performance.now();
             }
             function beatJump(direction) {
                 var state = seekState();
@@ -1503,7 +1509,7 @@
                     direction * Number(jumpSize.value), state.seconds, quantize);
                 if (target == null) { return; }
                 var wait = 40 - (performance.now() - lastJump);
-                if (audio.mode === 'pcm' && running() && lock.checked && wait > 0) {
+                if (audio.mode === 'pcm' && running() && lock.checked && (jumpTimer != null || wait > 0)) {
                     pendingJump = target;
                     if (jumpTimer == null) {
                         jumpTimer = setTimeout(function () {
@@ -1806,7 +1812,7 @@
                     rate(); disable(false); render(); flags(); gridState(); analyse(false);
                 }
             }
-            audio.onloadedmetadata = ready;
+            audio.onready = audio.onloadedmetadata = ready;
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
                 cancelSeek(); disable(true); syncSeekAccess(0);

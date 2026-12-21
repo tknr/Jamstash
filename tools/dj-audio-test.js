@@ -8,13 +8,13 @@ const audios = [], nodes = [], urls = new Set();
 let serial = 0, decodeGate;
 class Audio {
     constructor() { this.paused = true; this.ended = false; this.readyState = 0; this.currentTime = 0;
-        this.duration = 20; this.error = null; this.r = 1; this.k = true; this.rw = this.kw = 0;
+        this.duration = 20; this.error = null; this.deferMetadata = false; this.r = 1; this.k = true; this.rw = this.kw = 0;
         this.buffered = {length: 0}; audios.push(this); }
     get playbackRate() { return this.r; }
     set playbackRate(x) { this.rw++; this.r = x; }
     get preservesPitch() { return this.k; }
     set preservesPitch(x) { this.kw++; this.k = x; }
-    load() { this.readyState = this.src ? 4 : 0; if (this.src) queueMicrotask(() => this.onloadedmetadata()); }
+    load() { this.readyState = this.src && !this.deferMetadata ? 4 : 0; if (this.readyState) queueMicrotask(() => this.onloadedmetadata()); }
     pause() { this.paused = true; }
     play() { this.paused = false; return Promise.resolve(); }
     removeAttribute() { this.src = ''; }
@@ -69,7 +69,17 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     await a.play(); a.setRate(1.02,true); a.setRate(1.02,true); a.setRate(1,true);
     assert.equal(audios[0].rw,2); assert.equal(audios[0].kw,0); assert.equal(a.paused,false);
     a.setRate(1,false); assert.equal(audios[0].kw,1); assert.equal(audios[0].rw,2); a.pause();
-    await load(a,'track-a','local'); assert(a.analysisSrc.startsWith('blob:')); assert(a.lockSupported);
+    // Complete native preload must allow a user Play gesture even if the
+    // media engine withholds loadedmetadata until playback.
+    audios[0].deferMetadata=true;
+    await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Missing native ready signal')),1500);
+        a.onready=()=>{clearTimeout(timer);resolve();};
+        a.loadTrack('track-a','local',20,()=>{});
+    });
+    assert(a.analysisSrc.startsWith('blob:')); assert(!a.loading); assert.equal(a.readyState,0);
+    await a.play(); assert(!a.paused); a.pause(); audios[0].deferMetadata=false; a.onready=null;
+    assert(a.lockSupported);
     await load(b,'track-b','pcm'); assert(!b.lockSupported); assert.equal(b.readyState,4);
     assert.equal(b.buffered.end(0),20); assert.equal(b.duration,20);
     await b.play(); const first=nodes.at(-1); assert.deepEqual(first.starts,[[0,0]]);
