@@ -94,7 +94,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.13' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.14' in page.locator('#jam-dj header b').inner_text()
     assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
 
@@ -228,6 +228,66 @@ def test(page, url, tracks, source, touch, screenshot):
     page.locator('.mx-panel').select_option('jump')
     press(page.locator('.mx-mode'))
     print('Deck Quantize, CUE/Hot Cue, Beat Jump 1–64 and switchable Mix panel PASS',flush=True)
+    # Native Stream loops use bounded seeking (PCM is sample-clocked in
+    # the engine test). Manual endpoints follow Quantize, not wall time.
+    set_position(a,5.43)
+    press(a.locator('.dj-quantize'))
+    press(a.locator('.dj-loop-in'))
+    set_position(a,7.43)
+    press(a.locator('.dj-loop-out'))
+    assert a.locator('.dj-loop-range').is_visible()
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    actual_duration=float(a.locator('.dj-loop-range').evaluate("el=>parseFloat(el.style.width)"))*tracks[0]['duration']/100
+    near(actual_duration,2,.004)
+    press(a.locator('.dj-loop-half'))
+    new_duration=float(a.locator('.dj-loop-range').evaluate("el=>parseFloat(el.style.width)"))*tracks[0]['duration']/100
+    near(new_duration,1,.004)
+    press(a.locator('.dj-loop-double'))
+    press(a.locator('.dj-loop-exit'))
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='false'
+    press(a.locator('.dj-loop-re'))
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    press(a.locator('.dj-loop-exit'))
+    set_position(a,5.43)
+    assert a.locator('.dj-loop-size option[value="1"]').is_disabled()
+    a.locator('.dj-loop-size').select_option('4')
+    press(a.locator('.dj-loop-auto'))
+    start=phase(snapped['grid'],5.43)
+    assert a.locator('.dj-loop-range').evaluate("el=>el.classList.contains('active')")
+    loop_start=float(a.locator('.dj-loop-range').evaluate("el=>parseFloat(el.style.left)"))*tracks[0]['duration']/100
+    near(loop_start,start,.003)
+    before_time=float(a.locator('.dj-wave').get_attribute('aria-valuenow'))
+    assert start-.03<=before_time<=start+2+.03
+    page.evaluate("""()=>{
+        const p=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');
+        window.djLoopSeeks=[];
+        Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{configurable:true,get:p.get,
+            set(v){window.djLoopAudio=this;window.djLoopSeeks.push({target:v,old:p.get.call(this),paused:this.paused,seeking:this.seeking,t:performance.now()});return p.set.call(this,v)}});
+    }""")
+    press(a.locator('.play'))
+    # Each write must have come from OUT, not a failed seek retry.
+    # Verify actual landed position before pausing, not just setter calls.
+    page.wait_for_function("t=>djLoopSeeks.filter(s=>s.old>=t+1.99 && Math.abs(s.target-t)<.005).length>=2 && !djLoopAudio.seeking && djLoopAudio.currentTime>=t-.04 && djLoopAudio.currentTime<t+1.8",arg=start,timeout=18000)
+    press(a.locator('.play'))
+    try:
+        page.wait_for_function("t=>djLoopAudio.paused&&!djLoopAudio.seeking&&djLoopAudio.currentTime>=t-.04&&djLoopAudio.currentTime<=t+2.04",arg=start,timeout=12000)
+    except Exception:
+        print('Native loop diagnostics:',page.evaluate("()=>({seeks:djLoopSeeks,state:[djLoopAudio.paused,djLoopAudio.seeking,djLoopAudio.currentTime],button:document.querySelector('#jam-dj section .play').textContent,status:document.querySelector('#jam-dj section .dj-deck-status').textContent})"),flush=True)
+        raise
+    page.wait_for_function("t=>{const p=+document.querySelector('#jam-dj section .dj-wave').getAttribute('aria-valuenow');return p>=t-.04&&p<=t+2.04}",arg=start,timeout=12000)
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    press(a.locator('.dj-loop-exit'))
+    assert not a.locator('.dj-loop-re').is_disabled()
+    press(a.locator('.dj-quantize'))
+    press(page.locator('.mx-mode'))
+    page.locator('.mx-panel').select_option('loop')
+    assert page.locator('.mx-A .dj-loop-auto').is_visible()
+    page.locator('.mx-panel').select_option('loop-edit')
+    assert page.locator('.mx-A .dj-loop-in').is_visible()
+    page.locator('.mx-panel').select_option('jump')
+    press(page.locator('.mx-mode'))
+    print('Auto/Manual IN/OUT, Q, ×2/÷2, EXIT/RELOOP, native playback wraps and Mix panels PASS',flush=True)
+
     # Compare real raster output to verify the toggle, not only label changes.
     a.locator('.dj-wave').scroll_into_view_if_needed()
     before = a.locator('canvas.dj-peaks').evaluate('c=>c.toDataURL()')
@@ -339,6 +399,14 @@ def test(page, url, tracks, source, touch, screenshot):
                 const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;
             });
         }"""), (width,height)
+        for panel_value,selector in [('hot','.dj-hot-tools .pad'),('loop','.dj-loop-tools button,.dj-loop-size'),('loop-edit','.dj-loop-edit button')]:
+            page.locator('.mx-panel').select_option(panel_value)
+            assert page.locator('#jam-dj.mx-open').evaluate("""(d,selector)=>{
+                const elements=[...d.querySelectorAll('.mx-stage '+selector)].filter(n=>n.getBoundingClientRect().width>0);
+                return elements.length>0 && elements.every(n=>{const r=n.getBoundingClientRect();
+                    return r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;});
+            }""",selector),(width,height,panel_value)
+        page.locator('.mx-panel').select_option('jump')
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
     page.set_viewport_size(original)

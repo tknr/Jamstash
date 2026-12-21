@@ -368,3 +368,22 @@
     #jam-dj .mx-panel { max-width: 60px; font-size: 12px; }
     #jam-dj .mx-stage .dj-beat-tools .dj-quantize { flex-basis: 20%; }
 }
+
+/* Loop range stays in source coordinates; never intercept waveform seek. */
+#jam-dj .dj-loop-range, #jam-dj .dj-loop-in-marker { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+#jam-dj .dj-loop-range { background: rgba(48,220,148,.14); border-left: 2px solid #45e19b; border-right: 2px solid #45e19b; }
+#jam-dj .dj-loop-range.active { background: rgba(48,220,148,.28); }
+#jam-dj .dj-loop-in-marker { border-left: 2px dashed #45e19b; }
+#jam-dj .dj-loop-tools, #jam-dj .dj-loop-edit { flex: 1 1 100%; flex-wrap: nowrap; }
+#jam-dj .dj-loop-info { color: #a9e9c7; flex: 1 1 100%; font-size: 12px; }
+#jam-dj .mx-stage .dj-loop-tools, #jam-dj .mx-stage .dj-loop-edit { flex: 1; height: 100%; }
+#jam-dj .mx-stage .dj-loop-tools button, #jam-dj .mx-stage .dj-loop-edit button { font-size: 12px; }
+#jam-dj .mx-stage .dj-loop-info { display: none; }
+#jam-dj .mx-stage:not([data-panel=loop]) .dj-loop-tools,
+#jam-dj .mx-stage:not([data-panel=loop-edit]) .dj-loop-edit,
+#jam-dj .mx-stage:not([data-panel=jump]) .dj-jump-tools,
+#jam-dj .mx-stage:not([data-panel=hot]) .dj-hot-tools { display: none; }
+@media (max-width: 579px) {
+    #jam-dj .mx-stage .dj-loop-tools button, #jam-dj .mx-stage .dj-loop-tools select,
+    #jam-dj .mx-stage .dj-loop-edit button { font-size: 10px; padding: 0 1px; }
+}

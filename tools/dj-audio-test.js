@@ -181,6 +181,33 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>12);
     unlocked.destroy(); locked.destroy(); assert.equal(env.pcmUsed,0);
     console.log('Key Lock construction, seek crossfade and runtime fallback preserve peer source');
+    // 100+ audio-clock wraps on both real engine state machines. Rate
+    // changes preserve loop phase and disabling a loop resumes linear time.
+    const la=env.deckAudio(ctx,{}), lb=env.deckAudio(ctx,{});
+    await load(la,'loop-a','pcm'); await load(lb,'loop-b','pcm');
+    assert(la.setLoop({start:2,end:2.5})); assert(lb.setLoop({start:4,end:4.75}));
+    await la.play(); await lb.play();
+    const loopNodes=nodes.slice(-2), startClock=ctx.currentTime;
+    assert(loopNodes.every(n=>n.loop && n.starts.length===1 && n.stops===0));
+    for(let n=0;n<1200;n++){
+        ctx.currentTime=startClock+n*.1;
+        const ta=la.currentTime,tb=lb.currentTime;
+        assert(ta>=2-1e-7 && ta<2.5+1e-7 && tb>=4-1e-7 && tb<4.75+1e-7);
+        const delta=Math.abs(ta-(2+(n*.1)%0.5)); assert(Math.min(delta,Math.abs(delta-.5))<1e-6);
+    }
+    const point=la.currentTime;la.setRate(1.06,false);
+    assert(Math.abs(la.currentTime-point)<1e-8);
+    ctx.currentTime+=.1;
+    assert(la.currentTime>=2 && la.currentTime<2.5);
+    const exit=la.currentTime;assert(la.setLoop(null));
+    ctx.currentTime+=1;
+    assert(Math.abs(la.currentTime-(exit+1.06))<1e-6);
+    assert(!loopNodes[0].loop && loopNodes[1].loop && loopNodes.every(n=>n.stops===0));
+    lb.pause(); const paused=lb.currentTime; ctx.currentTime+=1; assert.equal(lb.currentTime,paused);
+    await lb.play(); assert(nodes.at(-1).loop); assert(lb.currentTime>=4&&lb.currentTime<4.75);
+    la.destroy(); lb.destroy(); assert.equal(env.pcmUsed,0);
+    console.log('PCM engine 100+ wraps, dual decks, pitch, EXIT, pause/resume and no restart PASS');
+
     // Low latency: no allocation on prepared Play, no PCM copies, one
     // standby per stopped deck, and no disturbance of the running peer.
     let wall=1000, handles=0;

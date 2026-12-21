@@ -435,6 +435,56 @@ def smoke(page, tracks, actual, server):
     assert abs(float(a.locator('.dj-wave').get_attribute('aria-valuenow'))-5)<1
     assert page.evaluate('nodes.filter(n=>n.starts&&!n.stops).length===2')
     print('Locked PCM burst: 32 beat jumps, bounded voice allocation, peer continuity PASS',flush=True)
+    # Both decks loop at the AudioBufferSource layer with Key Lock enabled.
+    # 100+ complete cycles are measured by real AudioContext elapsed time;
+    # no timer-driven PCM seeking or new voice allocation is permitted.
+    for deck in (a,b):
+        deck.locator('.play').click()
+        deck.locator('.seek').evaluate("el=>{el.value=5;el.oninput();el.onchange()}")
+        deck.locator('.dj-loop-size').select_option('0.25')
+        deck.locator('.dj-loop-auto').click()
+        assert deck.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+        deck.locator('.play').click()
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    pair=page.evaluate('nodes.map((r,i)=>({r,i})).filter(x=>x.r.starts&&!x.r.stops).map(x=>x.i)')
+    assert len(pair)==2
+    assert page.evaluate('ids=>ids.every(i=>nodes[i].node.loop)',pair)
+    count=page.evaluate('nodes.length')
+    page.evaluate('''ids=>{window.loopTestStart=contexts[0].currentTime;
+        window.loopTestPeriod=Math.max(...ids.map(i=>(nodes[i].node.loopEnd-nodes[i].node.loopStart)/nodes[i].node.playbackRate.value));}''',pair)
+    page.wait_for_function('contexts[0].currentTime-loopTestStart>=101*loopTestPeriod',timeout=40000)
+    # Pitch change (Bend) must not create or stop a source.
+    rate_before=page.evaluate('i=>nodes[i].node.playbackRate.value',pair[0])
+    a.locator('.plus').hover();page.mouse.down()
+    page.wait_for_timeout(350)
+    rate_during=page.evaluate('i=>nodes[i].node.playbackRate.value',pair[0])
+    page.mouse.up()
+    assert rate_during>rate_before+.005,(rate_before,rate_during)
+    # Web Audio parameter writes become visible at a render quantum;
+    # wait for pointerup + the audio-thread rate update, rather than race it.
+    page.wait_for_function("([i,rate])=>Math.abs(nodes[i].node.playbackRate.value-rate)<.001",
+                           arg=[pair[0],rate_before],timeout=3000)
+    assert a.locator('.lock').is_checked() and b.locator('.lock').is_checked()
+    assert page.evaluate('nodes.length')==count
+    assert page.evaluate('ids=>ids.every(i=>nodes[i].node.loop && !nodes[i].stops)',pair)
+    for deck,i in zip((a,b),pair):
+        pos=float(deck.locator('.dj-wave').get_attribute('aria-valuenow'))
+        limits=page.evaluate('i=>[nodes[i].node.loopStart,nodes[i].node.loopEnd]',i)
+        assert limits[0]-.04<=pos<=limits[1]+.04,(pos,limits)
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    print('Dual PCM: 100+ real-clock loop cycles, Key Lock, pitch, no voice restart PASS',flush=True)
+    # EXIT only changes loop property; peer continues. Re-enable the same
+    # saved range, then test pause and resuming without losing the loop.
+    a.locator('.dj-loop-exit').click()
+    assert page.evaluate('i=>!nodes[i].node.loop && !nodes[i].stops',pair[0])
+    assert page.evaluate('i=>nodes[i].node.loop && !nodes[i].stops',pair[1])
+    a.locator('.dj-loop-re').click()
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    a.locator('.play').click()
+    a.locator('.play').click()
+    page.wait_for_function('nodes.filter(r=>r.starts&&!r.stops).every(r=>r.node.loop)')
+    a.locator('.dj-loop-exit').click()
+    b.locator('.dj-loop-exit').click()
     b.locator('.play').click()
     a.locator('.dj-scan').click()
     page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[0];

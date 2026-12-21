@@ -41,6 +41,23 @@
         var target = seconds + beats * 60 / grid.bpm;
         return quantize ? snap(grid, target, duration) : Math.max(0, Math.min(duration, target));
     }
+    function loopRange(start, end, duration, minimum) {
+        minimum = minimum == null ? 0.015 : minimum;
+        if (!finite(start) || !finite(end) || !finite(duration) || !finite(minimum) ||
+            minimum <= 0 || start < 0 || end > duration + 1e-9 || end - start < minimum - 1e-9) { return null; }
+        return {start: start, end: Math.min(end, duration)};
+    }
+    function autoLoop(grid, time, beats, duration, quantize) {
+        grid = normalized(grid);
+        if (!grid || !finite(time) || !finite(beats) || beats <= 0) { return null; }
+        var start = quantize ? snap(grid, time, duration) : time;
+        return start == null ? null : loopRange(start, start + beats * 60 / grid.bpm, duration);
+    }
+    function wrapLoop(range, time) {
+        if (!range || time < range.end) { return time; }
+        var length = range.end - range.start;
+        return range.start + ((time - range.start) % length + length) % length;
+    }
     function each(grid, from, to, callback, maxCount) {
         grid = normalized(grid);
         if (!grid || !finite(from) || !finite(to) || to < from) { return 0; }
@@ -181,5 +198,5 @@
             beatsPerBar: 4, confidence: confidence, manual: false});
     }
     return {normalize: normalized, each: each, visible: visible, nearest: nearest, beatAt: beatAt,
-        shift: shift, withBpm: withBpm, detect: detect, snap: snap, jumpTarget: jumpTarget};
+        shift: shift, withBpm: withBpm, detect: detect, snap: snap, jumpTarget: jumpTarget, loopRange: loopRange, autoLoop: autoLoop, wrapLoop: wrapLoop};
 }));
