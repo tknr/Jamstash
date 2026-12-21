@@ -28,7 +28,20 @@ var globals = {settings:{Username:'fixture'}};
 // Minimal Angular adapter: execute the actual DJ directive without booting Jamstash.
 var angular = {module:()=>({directive:(name, parts)=>parts[parts.length-1](player, globals).link(
     {$evalAsync(){},$on(){}}, {on:(event,fn)=>document.querySelector('#open').addEventListener(event,fn),off(){}})})};
-var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[];
+var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[], mediaErrors=[];
+var blobFaults=0, audioBlobs=[];
+var makeObjectURL=URL.createObjectURL.bind(URL);
+URL.createObjectURL=function(blob){
+    if(blob && blob.type && blob.type.startsWith('audio/')){
+        const fault=blobFaults>0;
+        if(fault) blobFaults--;
+        audioBlobs.push({fault,type:blob.type,size:blob.size});
+        // Deliberately give the real media decoder one invalid resource;
+        // the original downloaded Blob is not modified.
+        if(fault) return makeObjectURL(new Blob([new Uint8Array(64)],{type:blob.type}));
+    }
+    return makeObjectURL(blob);
+};
 var allocations={sources:0,worklets:0};
 var RealWorklet=window.AudioWorkletNode;
 if(RealWorklet) window.AudioWorkletNode=function(ctx,name,options){
@@ -36,8 +49,24 @@ if(RealWorklet) window.AudioWorkletNode=function(ctx,name,options){
     return new RealWorklet(ctx,name,options);
 };
 var RealAudio=Audio, realGain=AudioContext.prototype.createGain, realSource=AudioContext.prototype.createBufferSource;
+var realMedia=AudioContext.prototype.createMediaElementSource, mediaMeta=new WeakMap(), nativeReplacements=0;
+AudioContext.prototype.createMediaElementSource=function(a){
+    var node=realMedia.call(this,a), connect=node.connect.bind(node);
+    node.connect=function(target,...args){
+        var deck=gains.indexOf(target)-1;
+        if(deck>=0 && deck<2){
+            if(audios[deck] && audios[deck]!==a) nativeReplacements++;
+            audios[deck]=a;mediaWrites[deck]=mediaMeta.get(a);
+        }
+        return connect(target,...args);
+    };
+    return node;
+};
 window.Audio=function(){
-    var a=new RealAudio(), writes={rate:0,lock:0}; audios.push(a);mediaWrites.push(writes);
+    var a=new RealAudio(), writes={rate:0,lock:0};mediaMeta.set(a,writes);
+    a.addEventListener('error',()=>{mediaErrors.push({deck:audios.indexOf(a),code:a.error&&a.error.code,
+        kind:a.currentSrc.startsWith('blob:')?'blob':a.currentSrc?'media':'empty',
+        ready:a.readyState,network:a.networkState});},true);
     ['playbackRate','preservesPitch','webkitPreservesPitch','mozPreservesPitch'].forEach(name=>{
         var p=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,name);
         if(p && p.get && p.set) Object.defineProperty(a,name,{configurable:true,
@@ -58,7 +87,7 @@ AudioContext.prototype.createBufferSource=function(){
     allocations.sources++;
     var n=realSource.call(this),rec={node:n,starts:0,stops:0};
     var start=n.start.bind(n),stop=n.stop.bind(n);
-    n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;rec.scheduled=performance.now();return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
+    n.start=(...args)=>{if(!rec.starts && n.buffer.length>128) nodes.push(rec);rec.starts++;rec.scheduled=performance.now();rec.at=args[0];rec.offset=args[1]||0;return start(...args)};n.stop=(...args)=>{rec.stops++;return stop(...args)};
     return n;
 };
 </script><script src="dj-analysis.js"></script><script src="dj-beatgrid.js"></script><script src="dj.js"></script>'''
@@ -161,9 +190,22 @@ def smoke(page, tracks, actual, server):
         deck.locator('.dj-engine').select_option(mode)
         deck.locator('.load').click()
         deck.locator('.play').wait_for(state='visible')
-        page.wait_for_function('''i=>{const d=document.querySelectorAll('#jam-dj section')[i];
-            return !d.querySelector('.play').disabled && d.querySelector('.dj-info').textContent.includes('Detected');}''',
-            arg=0 if deck==a else 1,timeout=120000)
+        i=0 if deck==a else 1
+        try:
+            page.wait_for_function('''i=>{const d=document.querySelectorAll('#jam-dj section')[i];
+                return !d.querySelector('.play').disabled && !d.querySelector('fieldset').disabled &&
+                       d.querySelector('.dj-info').textContent.includes('Detected');}''',
+                arg=i,timeout=120000)
+        except Exception:
+            print(f'Load deck {i} ({mode}) diagnostics:',page.evaluate('''i=>{
+                const d=document.querySelectorAll('#jam-dj section')[i],m=audios[i];
+                return {info:d.querySelector('.dj-info').textContent,status:d.querySelector('.dj-deck-status').textContent,
+                    fieldDisabled:d.querySelector('fieldset').disabled,engine:d.querySelector('.dj-engine-now').textContent,
+                    ready:m.readyState,network:m.networkState,paused:m.paused,duration:m.duration,
+                    currentSrc:m.currentSrc.startsWith('blob:')?'blob':m.currentSrc?'media':'empty',
+                    error:m.error&&{code:m.error.code,message:m.error.message}};
+            }''',i),flush=True)
+            raise
     # Real HTTP failure on the Worklet module, followed by an idle retry.
     # Do not fake addModule; exercise the browser's actual Worklet loader.
     page.wait_for_function("document.querySelector('.mx-keylock-state').textContent.includes('Failed')", timeout=20000)
@@ -224,9 +266,19 @@ def smoke(page, tracks, actual, server):
     page.evaluate('nodes.length=0')
     print('Key Lock HTTP 503, unlocked PCM, active playback retry guard and idle retry passed',flush=True)
     load(a,'stream'); load(b,'local')
-    page.wait_for_function('audios.every(a=>a.readyState>=1)',timeout=30000)
     assert page.evaluate("audios[1].src.startsWith('blob:')")
+    # Don't click through the initial media resource selection or its
+    # one permitted retry. Require real metadata, not just Blob completion.
+    page.wait_for_function("t=>audios[1].readyState>=1 && !audios[1].error && Math.abs(audios[1].duration-t)<Math.max(2,t*.02)",arg=tracks[1]['duration'],timeout=30000)
+    assert page.evaluate("audios[1].crossOrigin===null && audios[0].crossOrigin==='anonymous'")
     if actual:
+        # Real MP3 seeks need metadata. A browser may defer this until
+        # playback; obtain it through a genuine Play gesture if necessary.
+        for i,deck in enumerate((a,b)):
+            if page.evaluate(f'audios[{i}].readyState<1'):
+                deck.locator('.play').click()
+                page.wait_for_function('i=>audios[i].readyState>=1',arg=i,timeout=30000)
+                deck.locator('.play').click()
         a.locator('.seek').evaluate("el=>{el.value=15;el.oninput();el.onchange()}")
         b.locator('.seek').evaluate("el=>{el.value=90;el.oninput();el.onchange()}")
     a.locator('.play').click(); b.locator('.play').click()
@@ -250,6 +302,23 @@ def smoke(page, tracks, actual, server):
     for i,deck in enumerate((a,b)):
         if not page.evaluate(f'audios[{i}].paused'):
             deck.locator('.play').click()
+    # Exercise recovery of one actual HTMLMediaElement decoder error,
+    # independently of the ordinary native-preload playback above.
+    a.locator('.play').click()
+    page.wait_for_function("!audios[0].paused && gains[1].peak()>.001")
+    pre=page.evaluate("({errors:mediaErrors.length,blobs:audioBlobs.length,replacements:nativeReplacements,peerTime:audios[0].currentTime,peerSrc:audios[0].src})")
+    page.evaluate('blobFaults=1')
+    load(b,'local')
+    page.wait_for_function("p=>mediaErrors.length>p.errors && audioBlobs.length===p.blobs+2 && nativeReplacements===p.replacements+1 && audios[1].readyState>=1 && !audios[1].error && Math.abs(audios[1].duration-p.expected)<Math.max(2,p.expected*.02)",
+                           arg={**pre,'expected':tracks[1]['duration']},timeout=30000)
+    assert page.evaluate("p=>mediaErrors.slice(p.errors).some(e=>e.deck===1 && e.code>0) && audioBlobs[p.blobs].fault && !audioBlobs[p.blobs+1].fault",pre)
+    assert page.evaluate("audios[1].src.startsWith('blob:') && audios[1].crossOrigin===null")
+    b.locator('.play').click()
+    page.wait_for_function("!audios[1].paused && audios[1].currentTime>.1 && gains[2].peak()>.001",timeout=30000)
+    assert page.evaluate("p=>!audios[0].paused && audios[0].src===p.peerSrc && audios[0].currentTime>p.peerTime && gains[1].peak()>.001",pre)
+    b.locator('.play').click()
+    a.locator('.play').click()
+    print('Native preload: real decoder error, one fresh Blob retry, audible playback and peer continuity PASS',flush=True)
     load(b,'pcm')
     page.wait_for_function("!document.querySelectorAll('.lock')[1].disabled")
     assert not b.locator('.lock').is_checked()
@@ -409,6 +478,100 @@ def smoke(page, tracks, actual, server):
             page.wait_for_function('gains[2].peak()>0.001')
     b.locator('.play').click()
     print('PCM Key lock and live replacement A → B / B → A passed',flush=True)
+    # Use a known manual grid on generated tones. A burst must retain all
+    # requested jumps without allocating one Worklet/source for every click.
+    for deck in (a,b):
+        if not deck.locator('.load').is_enabled():
+            deck.locator('.play').click()
+        deck.locator('.seek').evaluate("el=>{el.value=5;el.oninput();el.onchange()}")
+        deck.locator('.grid-set').click()
+        deck.locator('.dj-quantize').click()
+        deck.locator('.dj-jump-size').select_option('1')
+        assert deck.locator('.dj-quantize').get_attribute('aria-pressed')=='true'
+    # Start B first, then A. Do not compare a playing deck to the old
+    # paused seek value: Playwright/OS timing can move it several beats.
+    b.locator('.play').click()
+    peer=page.evaluate('nodes.length-1')
+    a.locator('.play').click()
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    count=page.evaluate('nodes.length')
+    period=60/float(a.locator('.bpm').input_value())
+    # Actual starts are captured at the Web Audio boundary. The 16 forward
+    # and 16 back commands must cancel from the first jump's snapped beat.
+    a.locator('.dj-jump-forward').evaluate("""el=>{
+        const back=el.parentElement.querySelector('.dj-jump-back');
+        for(let i=0;i<16;i++)el.click();
+        // Simulate a slow main-thread task lasting beyond the 40 ms gate.
+        // A pending queue must not be bypassed by elapsed wall-clock time.
+        const until=performance.now()+65;while(performance.now()<until){}
+        for(let i=0;i<16;i++)back.click();
+    }""")
+    try:
+        page.wait_for_function("([n,p])=>nodes.length>=n+2 && Math.abs(nodes[nodes.length-1].offset-(nodes[n].offset-p))<.01 && nodes.filter(r=>r.starts&&!r.stops).length===2",
+                               arg=[count,period],timeout=5000)
+    except Exception:
+        print('Beat Jump burst offsets:',page.evaluate('n=>nodes.slice(n-1).map(r=>({offset:r.offset,at:r.at,starts:r.starts,stops:r.stops}))',count),flush=True)
+        raise
+    assert page.evaluate('n=>nodes[n].stops===0',peer)
+    assert page.evaluate('nodes.length')-count==2
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    # The UI must follow the actual source clock, not the fixture's 5s.
+    page.wait_for_function("""()=>{const r=nodes[nodes.length-1],p=r.offset+(contexts[0].currentTime-r.at)*r.node.playbackRate.value;
+        return Math.abs(+document.querySelector('#jam-dj section .dj-wave').getAttribute('aria-valuenow')-p)<.35;
+    }""",timeout=5000)
+    assert page.evaluate('nodes.filter(n=>n.starts&&!n.stops).length===2')
+    print('Locked PCM burst: 32 beat jumps, bounded voice allocation, peer continuity PASS',flush=True)
+    # Both decks loop at the AudioBufferSource layer with Key Lock enabled.
+    # 100+ complete cycles are measured by real AudioContext elapsed time;
+    # no timer-driven PCM seeking or new voice allocation is permitted.
+    for deck in (a,b):
+        deck.locator('.play').click()
+        deck.locator('.seek').evaluate("el=>{el.value=5;el.oninput();el.onchange()}")
+        deck.locator('.dj-loop-size').select_option('0.25')
+        deck.locator('.dj-loop-auto').click()
+        assert deck.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+        deck.locator('.play').click()
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    pair=page.evaluate('nodes.map((r,i)=>({r,i})).filter(x=>x.r.starts&&!x.r.stops).map(x=>x.i)')
+    assert len(pair)==2
+    assert page.evaluate('ids=>ids.every(i=>nodes[i].node.loop)',pair)
+    count=page.evaluate('nodes.length')
+    page.evaluate('''ids=>{window.loopTestStart=contexts[0].currentTime;
+        window.loopTestPeriod=Math.max(...ids.map(i=>(nodes[i].node.loopEnd-nodes[i].node.loopStart)/nodes[i].node.playbackRate.value));}''',pair)
+    page.wait_for_function('contexts[0].currentTime-loopTestStart>=101*loopTestPeriod',timeout=40000)
+    # Pitch change (Bend) must not create or stop a source.
+    rate_before=page.evaluate('i=>nodes[i].node.playbackRate.value',pair[0])
+    a.locator('.plus').hover();page.mouse.down()
+    page.wait_for_timeout(350)
+    rate_during=page.evaluate('i=>nodes[i].node.playbackRate.value',pair[0])
+    page.mouse.up()
+    assert rate_during>rate_before+.005,(rate_before,rate_during)
+    # Web Audio parameter writes become visible at a render quantum;
+    # wait for pointerup + the audio-thread rate update, rather than race it.
+    page.wait_for_function("([i,rate])=>Math.abs(nodes[i].node.playbackRate.value-rate)<.001",
+                           arg=[pair[0],rate_before],timeout=3000)
+    assert a.locator('.lock').is_checked() and b.locator('.lock').is_checked()
+    assert page.evaluate('nodes.length')==count
+    assert page.evaluate('ids=>ids.every(i=>nodes[i].node.loop && !nodes[i].stops)',pair)
+    for deck,i in zip((a,b),pair):
+        pos=float(deck.locator('.dj-wave').get_attribute('aria-valuenow'))
+        limits=page.evaluate('i=>[nodes[i].node.loopStart,nodes[i].node.loopEnd]',i)
+        assert limits[0]-.04<=pos<=limits[1]+.04,(pos,limits)
+    page.wait_for_function('gains[1].peak()>0.001 && gains[2].peak()>0.001')
+    print('Dual PCM: 100+ real-clock loop cycles, Key Lock, pitch, no voice restart PASS',flush=True)
+    # EXIT only changes loop property; peer continues. Re-enable the same
+    # saved range, then test pause and resuming without losing the loop.
+    a.locator('.dj-loop-exit').click()
+    assert page.evaluate('i=>!nodes[i].node.loop && !nodes[i].stops',pair[0])
+    assert page.evaluate('i=>nodes[i].node.loop && !nodes[i].stops',pair[1])
+    a.locator('.dj-loop-re').click()
+    assert a.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    a.locator('.play').click()
+    a.locator('.play').click()
+    page.wait_for_function('nodes.filter(r=>r.starts&&!r.stops).every(r=>r.node.loop)')
+    a.locator('.dj-loop-exit').click()
+    b.locator('.dj-loop-exit').click()
+    b.locator('.play').click()
     a.locator('.dj-scan').click()
     page.wait_for_function('''()=>{const d=document.querySelectorAll('#jam-dj section')[0];
         return d.querySelector('.dj-scan').textContent==='Rescan' &&
@@ -452,6 +615,10 @@ def main():
             except Exception:
                 print('Browser errors:',errors,flush=True)
                 print('Status:',page.locator('.dj-deck-status').all_text_contents(),flush=True)
+                print('Media diagnostics:',page.evaluate('''()=>({errors:mediaErrors,blobs:audioBlobs,nativeReplacements,
+                    decks:audios.map(m=>({ready:m.readyState,network:m.networkState,paused:m.paused,
+                        duration:m.duration,error:m.error&&{code:m.error.code,message:m.error.message},
+                        kind:m.currentSrc.startsWith('blob:')?'blob':m.currentSrc?'media':'empty'}))})'''),flush=True)
                 print('Key Lock:',page.locator('.mx-keylock-details').all_text_contents(),flush=True)
                 raise
             finally:

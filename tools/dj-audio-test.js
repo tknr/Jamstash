@@ -4,17 +4,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../app/player/dj.js'), 'utf8');
-const audios = [], nodes = [], urls = new Set();
+const audios = [], deckGains = [], nodes = [], urls = new Set();
 let serial = 0, decodeGate;
 class Audio {
     constructor() { this.paused = true; this.ended = false; this.readyState = 0; this.currentTime = 0;
-        this.duration = 20; this.error = null; this.r = 1; this.k = true; this.rw = this.kw = 0;
-        this.buffered = {length: 0}; audios.push(this); }
+        this.duration = 20; this.error = null; this.deferMetadata = false; this.failBlobs = 0; this.badDurations = 0; this.r = 1; this.k = true; this.rw = this.kw = 0;
+        this.buffered = {length: 0}; }
     get playbackRate() { return this.r; }
     set playbackRate(x) { this.rw++; this.r = x; }
     get preservesPitch() { return this.k; }
     set preservesPitch(x) { this.kw++; this.k = x; }
-    load() { this.readyState = this.src ? 4 : 0; if (this.src) queueMicrotask(() => this.onloadedmetadata()); }
+    load() {
+        this.error = null;
+        if (this.src && this.src.startsWith('blob:') && this.failBlobs > 0) {
+            this.failBlobs--; this.readyState = 0; this.error = {code: 3};
+            queueMicrotask(() => this.onerror()); return;
+        }
+        this.readyState = this.src && !this.deferMetadata ? 4 : 0;
+        if (this.src && this.src.startsWith('blob:') && this.badDurations>0) {
+            this.badDurations--; this.duration=7056;
+        } else { this.duration=20; }
+        if (this.readyState) queueMicrotask(() => this.onloadedmetadata());
+    }
     pause() { this.paused = true; }
     play() { this.paused = false; return Promise.resolve(); }
     removeAttribute() { this.src = ''; }
@@ -27,7 +38,13 @@ class OfflineAudioContext {
         return {duration, sampleRate:this.rate, numberOfChannels:2, length:Math.ceil(duration*this.rate)};
     }
 }
-const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnect(){}}),
+const ctx = {currentTime:0, createMediaElementSource:audio=>({connect(gain){
+    let i=deckGains.indexOf(gain);
+    if(i<0){i=deckGains.length;deckGains.push(gain);}
+    const previous=audios[i];
+    if(previous){audio.failBlobs=previous.failBlobs;audio.badDurations=previous.badDurations;}
+    audios[i]=audio;
+},disconnect(){}}),
     createBufferSource() {
         const node = {starts:[], stops:0, values:[], targets:[], connect(target){this.targets.push(target);}, disconnect(){this.disconnected=true;},
             start(...a){this.starts.push(a);}, stop(){this.stops++;}};
@@ -69,7 +86,42 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     await a.play(); a.setRate(1.02,true); a.setRate(1.02,true); a.setRate(1,true);
     assert.equal(audios[0].rw,2); assert.equal(audios[0].kw,0); assert.equal(a.paused,false);
     a.setRate(1,false); assert.equal(audios[0].kw,1); assert.equal(audios[0].rw,2); a.pause();
-    await load(a,'track-a','local'); assert(a.analysisSrc.startsWith('blob:')); assert(a.lockSupported);
+    // Complete native preload must allow a user Play gesture even if the
+    // media engine withholds loadedmetadata until playback.
+    audios[0].deferMetadata=true;
+    await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Missing native ready signal')),1500);
+        a.onready=()=>{clearTimeout(timer);resolve();};
+        a.loadTrack('track-a','local',20,()=>{});
+    });
+    assert(a.analysisSrc.startsWith('blob:')); assert(!a.loading); assert.equal(a.readyState,0);
+    await a.play(); assert(!a.paused); a.pause(); audios[0].deferMetadata=false; a.onready=null;
+    assert(a.lockSupported);
+    // One initial native media failure: retain the complete downloaded
+    // Blob, use a new URL once, and release the old URL.
+    let retries=0;
+    a.onretrying=()=>retries++;
+    audios[0].failBlobs=1;
+    const failedNative=audios[0], peerNative=audios[1];
+    await load(a,'track-a','local');
+    assert.notEqual(audios[0],failedNative); assert.equal(audios[1],peerNative);
+    assert.equal(retries,1); assert.equal(urls.size,1); assert.equal(audios[0].crossOrigin,null);
+    assert(!a.error); assert.equal(a.readyState,4);
+    audios[0].badDurations=1;
+    await load(a,'track-a','local');
+    assert.equal(a.duration,20); assert.equal(retries,2); assert.equal(urls.size,1);
+    // Never silently restart a deck after it has sounded.
+    await a.play(); audios[0].onplaying();
+    audios[0].error={code:3}; audios[0].onerror();
+    assert.equal(retries,2); assert(a.error); a.pause();
+    // Two failures: expose a bounded error, never silently fall back.
+    audios[0].failBlobs=2;
+    await assert.rejects(load(a,'track-a','local'),/Native preload error \(media code 3\)/);
+    assert.equal(retries,3); assert.equal(urls.size,1); assert(a.error);
+    await load(a,'track-a','stream');
+    assert.equal(audios[0].crossOrigin,'anonymous'); assert.equal(urls.size,0); assert(!a.error);
+    await load(a,'track-a','local');
+    assert.equal(audios[0].crossOrigin,null); assert.equal(urls.size,1); a.onretrying=null;
     await load(b,'track-b','pcm'); assert(!b.lockSupported); assert.equal(b.readyState,4);
     assert.equal(b.buffered.end(0),20); assert.equal(b.duration,20);
     await b.play(); const first=nodes.at(-1); assert.deepEqual(first.starts,[[0,0]]);
@@ -181,6 +233,33 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     ctx.currentTime+=1; assert(unlocked.currentTime>0 && locked.currentTime>12);
     unlocked.destroy(); locked.destroy(); assert.equal(env.pcmUsed,0);
     console.log('Key Lock construction, seek crossfade and runtime fallback preserve peer source');
+    // 100+ audio-clock wraps on both real engine state machines. Rate
+    // changes preserve loop phase and disabling a loop resumes linear time.
+    const la=env.deckAudio(ctx,{}), lb=env.deckAudio(ctx,{});
+    await load(la,'loop-a','pcm'); await load(lb,'loop-b','pcm');
+    assert(la.setLoop({start:2,end:2.5})); assert(lb.setLoop({start:4,end:4.75}));
+    await la.play(); await lb.play();
+    const loopNodes=nodes.slice(-2), startClock=ctx.currentTime;
+    assert(loopNodes.every(n=>n.loop && n.starts.length===1 && n.stops===0));
+    for(let n=0;n<1200;n++){
+        ctx.currentTime=startClock+n*.1;
+        const ta=la.currentTime,tb=lb.currentTime;
+        assert(ta>=2-1e-7 && ta<2.5+1e-7 && tb>=4-1e-7 && tb<4.75+1e-7);
+        const delta=Math.abs(ta-(2+(n*.1)%0.5)); assert(Math.min(delta,Math.abs(delta-.5))<1e-6);
+    }
+    const point=la.currentTime;la.setRate(1.06,false);
+    assert(Math.abs(la.currentTime-point)<1e-8);
+    ctx.currentTime+=.1;
+    assert(la.currentTime>=2 && la.currentTime<2.5);
+    const exit=la.currentTime;assert(la.setLoop(null));
+    ctx.currentTime+=1;
+    assert(Math.abs(la.currentTime-(exit+1.06))<1e-6);
+    assert(!loopNodes[0].loop && loopNodes[1].loop && loopNodes.every(n=>n.stops===0));
+    lb.pause(); const paused=lb.currentTime; ctx.currentTime+=1; assert.equal(lb.currentTime,paused);
+    await lb.play(); assert(nodes.at(-1).loop); assert(lb.currentTime>=4&&lb.currentTime<4.75);
+    la.destroy(); lb.destroy(); assert.equal(env.pcmUsed,0);
+    console.log('PCM engine 100+ wraps, dual decks, pitch, EXIT, pause/resume and no restart PASS');
+
     // Low latency: no allocation on prepared Play, no PCM copies, one
     // standby per stopped deck, and no disturbance of the running peer.
     let wall=1000, handles=0;

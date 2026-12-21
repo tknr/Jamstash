@@ -1,4 +1,4 @@
-/* DJ 0.2.12-r1 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.14 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -210,6 +210,7 @@
             '<fieldset disabled><div><output class="time"></output><strong class="tempo"></strong></div>' +
             '<div class="dj-wave" role="slider" tabindex="-1" aria-label="Track position" title="Tap or drag to seek; release to apply">' +
             '<canvas class="dj-peaks" width="1600" height="160" aria-label="Track overview"></canvas>' +
+            '<span class="dj-loop-range" hidden></span><span class="dj-loop-in-marker" hidden></span>' +
             '<i class="dj-flag" hidden>C</i><i class="dj-flag" hidden>1</i><i class="dj-flag" hidden>2</i>' +
             '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i><span class="dj-seek-target" hidden></span></div>' +
             '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
@@ -223,11 +224,29 @@
             '<button class="grid-faster" title="Increase grid BPM by 0.01">BPM +</button>' +
             '<button class="grid-auto" title="Restore analysed BPM and beat phase">AUTO</button>' +
             '<output class="grid-info" aria-live="polite">No grid</output></div>' +
+            '<div class="dj-beat-tools" role="group" aria-label="Deck ' + side + ' beat tools">' +
+            '<button class="dj-quantize" aria-label="Deck ' + side + ' Quantize" aria-pressed="false" title="Snap cue positions and beat jumps">Q</button>' +
+            '<div class="dj-jump-tools"><button class="dj-jump-back" aria-label="Deck ' + side + ' jump backward">−</button>' +
+            '<select class="dj-jump-size" aria-label="Deck ' + side + ' beat jump size">' +
+            '<option value="1">1</option><option value="2">2</option><option value="4" selected>4</option>' +
+            '<option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select>' +
+            '<button class="dj-jump-forward" aria-label="Deck ' + side + ' jump forward">+</button></div>' +
+            '<div class="dj-hot-tools"><button class="pad">1</button><button class="pad">2</button>' +
+            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
+            '<div class="dj-loop-tools" role="group" aria-label="Auto Loop">' +
+            '<select class="dj-loop-size" aria-label="Deck ' + side + ' loop beats">' +
+            '<option value="0.25">¼</option><option value="0.5">½</option><option value="1">1</option>' +
+            '<option value="2">2</option><option value="4" selected>4</option><option value="8">8</option>' +
+            '<option value="16">16</option><option value="32">32</option><option value="64">64</option></select>' +
+            '<button class="dj-loop-auto" aria-label="Auto Loop" aria-pressed="false">Auto</button>' +
+            '<button class="dj-loop-exit">Exit</button><button class="dj-loop-re" aria-label="Reloop" title="Reloop">RE</button></div>' +
+            '<div class="dj-loop-edit" role="group" aria-label="Manual Loop and length">' +
+            '<button class="dj-loop-in">IN</button><button class="dj-loop-out">OUT</button>' +
+            '<button class="dj-loop-half" aria-label="Halve loop length">÷2</button><button class="dj-loop-double" aria-label="Double loop length">×2</button></div>' +
+            '<output class="dj-loop-info" aria-live="polite">No loop</output></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
             '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
             '<button class="hold">CUE</button><span class="mark"></span></div>' +
-            '<div><button class="pad">1</button><button class="pad">2</button>' +
-            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
             '<div><label>Original BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
             '<button class="dj-half" aria-label="Halve original BPM">÷2</button>' +
             '<button class="dj-double" aria-label="Double original BPM">×2</button>' +
@@ -248,7 +267,7 @@
             '<div class="mx-overview"></div><div class="mx-alert"></div></div>' +
             '<div class="mx-side"><div class="mx-dial"><span class="mx-clock"></span></div>' +
             '<div class="mx-fader"></div></div>' +
-            '<div class="mx-sync"></div><div class="mx-bend"></div>' +
+            '<div class="mx-sync"></div><div class="mx-beat-tools"></div><div class="mx-bend"></div>' +
             '<div class="mx-cue"></div><div class="mx-play"></div>' +
             '<div class="mx-scope" role="slider" tabindex="-1" aria-label="Fine seek" title="Drag the waveform to adjust position; release to apply"><canvas width="1200" height="164"></canvas>' +
             '<span class="mx-badge">' + side + '</span><span class="mx-note"></span><span class="dj-seek-target" hidden></span></div>' +
@@ -279,7 +298,15 @@
         function next() {
             return reader.read().then(function (item) {
                 if (job.cancelled) { throw Error('Cancelled'); }
-                if (item.done) { return new Blob(chunks, {type: response.headers.get('content-type') || ''}); }
+                if (item.done) {
+                    var original = response.headers.get('content-type') || '';
+                    var type = original.split(';')[0].trim().toLowerCase();
+                    // Canonical media types for native Blob playback. Keep
+                    // all other types unchanged; never guess a codec.
+                    if (type === 'audio/x-wav' || type === 'audio/wave' || type === 'audio/vnd.wave') { original = 'audio/wav'; }
+                    if (type === 'audio/mp3' || type === 'audio/x-mp3' || type === 'audio/x-mpeg') { original = 'audio/mpeg'; }
+                    return new Blob(chunks, {type: original});
+                }
                 bytes += item.value.byteLength;
                 if (bytes > compressedLimit) { job.controller.abort(); throw Error('File exceeds 40 MiB'); }
                 chunks.push(item.value);
@@ -471,22 +498,128 @@
         function clearRetired() {
             if (retired) { retired(true); }
         }
-        var native = new Audio(), media = ctx.createMediaElementSource(native);
-        native.crossOrigin = 'anonymous'; native.preload = 'metadata';
-        media.connect(gain);
-        var lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
-            return name in native;
-        })[0];
+        var native, media, lockProp;
+        function createNative() {
+            var next = new Audio();
+            next.crossOrigin = 'anonymous'; next.preload = 'metadata';
+            var nextMedia = ctx.createMediaElementSource(next);
+            nextMedia.connect(gain);
+            native = next; media = nextMedia;
+            lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
+                return name in native;
+            })[0];
+            listenNative();
+        }
+        createNative();
         var api = {}, mode = 'stream', url = '', objectUrl, job, problem, loading = false;
+        var localBlob = null, nativeExpected = 0, nativeRetried = false, nativePlayed = false;
         var buffer, source, offset = 0, anchor = 0, speed = 1, ended = false, timer;
-        var rateWrites = 0, lockWrites = 0;
+        var rateWrites = 0, lockWrites = 0, loopRange = null, nativeLoopTimer = null, loopMisses = 0;
+        function loopTime(position) {
+            if (!loopRange || position < loopRange.end) { return position; }
+            var length = loopRange.end - loopRange.start;
+            return loopRange.start + ((position - loopRange.start) % length + length) % length;
+        }
+        function stopNativeLoop() { clearInterval(nativeLoopTimer); nativeLoopTimer = null; }
+        function nativeLoopTick(force) {
+            if (!loopRange || mode === 'pcm' || (!force && native.paused) || native.seeking) { return; }
+            if (native.currentTime >= loopRange.start - 0.001 && native.currentTime < loopRange.end) { loopMisses = 0; return; }
+            try {
+                // A native media seek is asynchronous. Always return to IN,
+                // rather than seeking close to OUT after a delayed callback.
+                if (++loopMisses > 4) { throw Error('Native seek did not land in loop'); }
+                native.currentTime = loopRange.start;
+            } catch (_) { loopRange = null; stopNativeLoop(); emit('looperror'); }
+        }
+        function startNativeLoop() {
+            stopNativeLoop();
+            if (mode !== 'pcm' && loopRange && !native.paused) { nativeLoopTimer = setInterval(nativeLoopTick, 16); }
+        }
+        function configureLoop(node) {
+            if (loopRange) { node.loopStart = loopRange.start; node.loopEnd = loopRange.end; }
+            node.loop = !!loopRange;
+        }
         function emit(name) { if (api['on' + name]) { api['on' + name](); } }
-        ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
-            'waiting','playing','seeked'].forEach(function (name) {
-            native['on' + name] = function () {
-                if (mode !== 'pcm' && !loading && url && (name !== 'error' || native.error)) { emit(name); }
-            };
-        });
+        function retryNativeBlob(badDuration) {
+            // Only recover an initial resource selection failure. Never
+            // replace or restart a playing deck, nor retry indefinitely.
+            if (mode !== 'local' || !localBlob || nativeRetried || nativePlayed ||
+                (!badDuration && (!native.error || native.error.code === 1))) { return false; }
+            nativeRetried = true; loading = true; emit('retrying');
+            var old = objectUrl, retryJob = job, blob = localBlob;
+            function valid() { return job === retryJob && retryJob && !retryJob.cancelled && mode === 'local' && !!url; }
+            function failed() {
+                if (!valid()) { return; }
+                loading = false; problem = 'Native preload retry failed. Try PCM or Load again.'; emit('error');
+            }
+            try {
+                native.pause(); native.removeAttribute('src'); native.load();
+            } catch (_) { failed(); return true; }
+            // A segmented Blob from streaming fetch can confuse the native
+            // decoder. Repack once to a contiguous buffer (bounded by the
+            // existing 40 MiB preload cap); do not re-download the track.
+            Promise.resolve().then(function () { return blob.arrayBuffer(); }).then(function (bytes) {
+                if (!valid()) { return; }
+                localBlob = new Blob([bytes], {type: blob.type});
+                // WebKit may keep a failed decoder pipeline on an existing
+                // HTMLMediaElement even after load(). Replace only the idle
+                // failed deck's element/source, never the shared context,
+                // the mixer gain, or the other deck.
+                var previousMedia = media;
+                createNative(); previousMedia.disconnect();
+                objectUrl = URL.createObjectURL(localBlob);
+                if (old) { URL.revokeObjectURL(old); }
+                native.crossOrigin = null; native.preload = 'metadata';
+                native.src = objectUrl; native.load();
+                loading = false; emit('ready');
+            }).catch(failed);
+            return true;
+        }
+        function nativeFailure(badDuration) {
+            if (retryNativeBlob(badDuration)) { return true; }
+            if (!problem) {
+                var code = native.error && Number(native.error.code) || 0;
+                problem = badDuration ? 'Native preload duration mismatch. Try PCM or Load again.' :
+                    (mode === 'local' ? 'Native preload' : 'Stream') + ' error (media code ' + code +
+                    '). ' + (mode === 'local' ? 'Try PCM or Load again.' : 'Check format, login and CORS.');
+            }
+            return false;
+        }
+        function invalidNativeDuration() {
+            // Known tag durations can differ on transcoded/VBR media. Only
+            // reject clearly impossible initial metadata, not small drift.
+            return mode === 'local' && !nativePlayed && nativeExpected > 0 && native.readyState >= 1 &&
+                isFinite(native.duration) && Math.abs(native.duration - nativeExpected) > Math.max(10, nativeExpected * 0.5);
+        }
+        function listenNative() {
+            var target = native;
+            ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
+                'waiting','playing','seeked'].forEach(function (name) {
+                target['on' + name] = function () {
+                    if (target !== native || mode === 'pcm' || loading || !url || (name === 'error' && !native.error)) { return; }
+                    if (name === 'play') { startNativeLoop(); }
+                    if (name === 'pause' || name === 'error') { stopNativeLoop(); }
+                    if (name === 'playing') { nativePlayed = true; }
+                    if (name === 'error' && nativeFailure(false)) { return; }
+                    if ((name === 'loadedmetadata' || name === 'durationchange') && invalidNativeDuration()) {
+                        if (!nativeFailure(true)) { native.pause(); emit('error'); }
+                        return;
+                    }
+                    if (name === 'timeupdate') { nativeLoopTick(); }
+                    if (name === 'seeked' || name === 'pause') { nativeLoopTick(true); }
+                    if (name === 'ended' && loopRange) {
+                        // An OUT at file end may reach ended before the timer.
+                        try {
+                            native.currentTime = loopRange.start;
+                            native.play().catch(function () { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); });
+                        } catch (_) { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); }
+                        return;
+                    }
+                    if (name === 'pause' && native.ended && loopRange) { return; }
+                    emit(name);
+                };
+            });
+        }
         // A startup measurement is scoped to one request/source. JS clock
         // observation and Worklet acknowledgement are not speaker latency.
         function stopLatency(reason) {
@@ -518,7 +651,8 @@
         };
         function pcmTime(at) {
             var now = at == null ? ctx.currentTime : at;
-            return buffer ? Math.min(buffer.duration, Math.max(0, offset + (source ? (now - anchor) * speed : 0))) : 0;
+            var position = offset + (source ? (now - anchor) * speed : 0);
+            return buffer ? Math.min(buffer.duration, Math.max(0, source ? loopTime(position) : position)) : 0;
         }
         function detach(soft) {
             clearInterval(timer); timer = null;
@@ -535,10 +669,13 @@
             }
             // At most one retiring voice per deck; no second decoded buffer.
             if (soft && oldEnvelope && ctx.state === 'running') {
-                var now = ctx.currentTime, end = now + 0.008, timeout;
+                // Key Lock buffers about 24 ms of input before output. Hold
+                // the outgoing voice until the incoming processor is audible.
+                var now = ctx.currentTime, delay = oldProcessor ? 0.024 : 0, end = now + delay + 0.008, timeout;
                 try {
                     oldEnvelope.gain.cancelScheduledValues(now);
                     oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now);
+                    if (delay) { oldEnvelope.gain.setValueAtTime(oldEnvelope.gain.value, now + delay); }
                     oldEnvelope.gain.linearRampToValueAtTime(0, end);
                     var finish = function (force) {
                         if (retired !== finish) { return; }
@@ -634,8 +771,10 @@
             anchor = ctx.currentTime;
             try {
                 if (soft) {
+                    var fadeDelay = processor ? 0.024 : 0;
                     envelope.gain.setValueAtTime(0, anchor);
-                    envelope.gain.linearRampToValueAtTime(1, anchor + 0.008);
+                    if (fadeDelay) { envelope.gain.setValueAtTime(0, anchor + fadeDelay); }
+                    envelope.gain.linearRampToValueAtTime(1, anchor + fadeDelay + 0.008);
                 }
                 node.playbackRate.setValueAtTime(speed, anchor);
                 if (processor) {
@@ -648,6 +787,7 @@
                     if (source !== node) { return; }
                     offset = buffer.duration; ended = true; detach(); emit('timeupdate'); emit('ended');
                 };
+                configureLoop(node);
                 node.start(anchor, offset);
                 source = node;
             } catch (err) {
@@ -667,12 +807,13 @@
                 offset = Math.max(0, Math.min(cueAt, buffer.duration));
                 ended = offset >= buffer.duration;
             }
+            if (loopRange && (offset < loopRange.start || offset >= loopRange.end)) { offset = loopRange.start; ended = false; }
             if (ended || offset >= buffer.duration) { offset = 0; ended = false; }
             try { launch(false, requestAt == null ? inputTime() : requestAt); emit('play'); emit('playing'); return Promise.resolve(); }
             catch (err) { return Promise.reject(err); }
         };
         api.pause = function () {
-            if (mode !== 'pcm') { native.pause(); return; }
+            if (mode !== 'pcm') { stopNativeLoop(); native.pause(); nativeLoopTick(true); return; }
             if (!source) { clearRetired(); return; }
             offset = pcmTime(); detach(); emit('timeupdate'); emit('pause');
         };
@@ -715,9 +856,10 @@
                 old.cancelled = true; old.controller.abort();
                 if (old.done) { releaseJob(old); }
             }
-            loading = true; url = ''; useLock = false; detach(); clearStandby(); latency = null; buffer = null;
+            loading = true; url = ''; useLock = false; loopRange = null; stopNativeLoop(); detach(); clearStandby(); latency = null; buffer = null;
             native.pause(); native.removeAttribute('src'); native.load();
             if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+            localBlob = null; nativeExpected = 0; nativeRetried = nativePlayed = false;
             offset = anchor = 0; speed = 1; ended = false; problem = null;
         }
         api.loadTrack = function (href, selected, seconds, progress) {
@@ -727,7 +869,7 @@
             mode = selected = selected === 'pcm' || selected === 'local' ? selected : 'stream';
             rateWrites = lockWrites = 0;
             if (mode === 'stream') {
-                native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
+                native.crossOrigin = 'anonymous'; native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
             }
             var local = job = {controller: new AbortController(), progress: progress, cancelled: false, done: false};
             function valid() { return !local.cancelled && job === local; }
@@ -758,8 +900,16 @@
                         if (!valid()) { return; }
                         if (timedOut) { throw Error('Preload timed out'); }
                         if (selected === 'local') {
-                            objectUrl = URL.createObjectURL(blob);
-                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load(); return;
+                            localBlob = blob; nativeExpected = Number(seconds) || 0;
+                            objectUrl = URL.createObjectURL(localBlob);
+                            // Fetch already enforced CORS. The locally owned
+                            // blob URL does not need a cross-origin request.
+                            native.crossOrigin = null;
+                            loading = false; native.preload = 'auto'; native.src = objectUrl; native.load();
+                            // The complete Blob is ready even if the browser
+                            // defers media metadata until a Play gesture.
+                            // Enable Play; seekState still requires metadata.
+                            emit('ready'); return;
                         }
                         progress('Decoding PCM…');
                         return blob.arrayBuffer().then(function (bytes) {
@@ -810,6 +960,34 @@
             return mode === 'pcm' ? {length: buffer ? 1 : 0, start: function () { return 0; },
                 end: function () { return buffer.duration; }} : native.buffered;
         });
+        // PCM loops are native AudioBufferSourceNode loops: no per-cycle JS
+        // timer, seek, allocation, restart or Worklet reset. The deck clock
+        // wraps using the same sample-aligned IN/OUT boundaries.
+        api.setLoop = function (range) {
+            var now = ctx.currentTime, position = mode === 'pcm' ? pcmTime(now) : native.currentTime;
+            if (!range) {
+                loopRange = null; stopNativeLoop();
+                if (mode === 'pcm') { offset = position; anchor = now; if (source) { configureLoop(source); } }
+                return true;
+            }
+            var end = api.duration, start = range.start, out = range.end;
+            if (loading || !isFinite(end) || !isFinite(start) || !isFinite(out) ||
+                start < 0 || out > end + 1e-9 || out - start < (mode === 'pcm' ? 0.015 : 1) - 1e-9) { return false; }
+            if (mode === 'pcm') {
+                start = Math.round(start * buffer.sampleRate) / buffer.sampleRate;
+                out = Math.min(end, Math.round(out * buffer.sampleRate) / buffer.sampleRate);
+            }
+            loopRange = {start: start, end: out}; loopMisses = 0;
+            if (position < start || position >= out) { api.seekTo(start, true); }
+            else if (mode === 'pcm') {
+                offset = position; anchor = now;
+                if (source) { configureLoop(source); }
+            }
+            if (mode !== 'pcm') { startNativeLoop(); }
+            return true;
+        };
+        property('loopRange', function () { return loopRange && {start: loopRange.start, end: loopRange.end}; });
+        property('progressTime', function () { return mode === 'pcm' && loopRange && source ? ctx.currentTime : api.currentTime; });
         api.seekTo = function (value, gentle) {
             if (!isFinite(value) || loading) { return; }
             if (mode !== 'pcm') { native.currentTime = value; return; }
@@ -892,7 +1070,7 @@
             // Prepaint another half-window. Let the browser move the layer
             // between audio-clock checks, including short main-thread gaps.
             var moving = !!(target == null && wide && samples && !audio.paused && !audio.ended &&
-                !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting &&
+                !paint.loopActive && !audio.seeking && audio.readyState >= 3 && !document.hidden && !paint.waiting &&
                 !(clock && audio.mode === 'pcm' && clock.held()));
             if (!forced && zoom === span && rate === audio.playbackRate) {
                 if (moving && motion) {
@@ -918,6 +1096,12 @@
                 var left = Math.round((n * size - start * hz) * px);
                 var right = Math.round(((n + 1) * size - start * hz) * px);
                 pen.drawImage(tile(n), left, 0, right - left, h);
+            }
+            if (paint.loopRange) {
+                var from = (paint.loopRange.start - start) * scale, to = (paint.loopRange.end - start) * scale;
+                pen.fillStyle = paint.loopActive ? 'rgba(48,220,148,.25)' : 'rgba(48,220,148,.10)';
+                pen.fillRect(from, 0, to - from, h);
+                pen.fillStyle = '#45e19b'; pen.fillRect(from, 0, 2, h); pen.fillRect(to, 0, 2, h);
             }
             // Stable, source-time grid; use CSS-pixel spacing across DPR
             // and zoom changes. Bar lines and beats have distinct weights.
@@ -1097,8 +1281,9 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.12-r2</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.14</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
+            '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option></select>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div>' +
@@ -1119,7 +1304,9 @@
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
         var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
-        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode');
+        var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode'), panel = dialog.querySelector('.mx-panel');
+        stage.dataset.panel = panel.value;
+        panel.onchange = function () { stage.dataset.panel = panel.value; };
         var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
         var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
@@ -1231,6 +1418,7 @@
             moveTo('dial', 'percent tempo');
             moveTo('fader', 'pitch');
             moveTo('sync', 'sync');
+            moveTo('beat-tools', 'dj-beat-tools');
             moveTo('bend', 'minus plus');
             moveTo('cue', 'set hold');
             moveTo('play', 'play');
@@ -1242,6 +1430,11 @@
                 ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
                     get(name).disabled = disabled;
                 });
+                Array.prototype.forEach.call(pads, function (pad) { pad.disabled = disabled; });
+                get('clearPad').disabled = disabled;
+                if (disabled) {
+                    ['dj-quantize','dj-jump-back','dj-jump-size','dj-jump-forward','dj-loop-size','dj-loop-auto','dj-loop-in','dj-loop-out','dj-loop-exit','dj-loop-re','dj-loop-half','dj-loop-double'].forEach(function (name) { get(name).disabled = true; });
+                }
                 // Key Lock moves out of the fieldset in Mix; preserve its disabled state.
                 lock.disabled = disabled || !audio.lockSupported || (audio.mode === 'pcm' && running());
             }
@@ -1330,6 +1523,7 @@
                 if (hadPreview && !closed) { position(); updateTime(); }
             }
             function cancelSeek() {
+                cancelBeatJump();
                 rangePointer = null;
                 cancelGestures.forEach(function (cancel) { cancel(); });
                 clearSeek();
@@ -1351,7 +1545,7 @@
             var line = dialog.querySelector(index ? '.mx-stat-b' : '.mx-stat-a');
             var probe = playbackProbe(), wanted = false, unexpected = 0;
             function samplePlayback() {
-                probe.sample(performance.now(), audio.currentTime, !document.hidden && wanted &&
+                probe.sample(performance.now(), audio.progressTime, !document.hidden && wanted &&
                     running() && !audio.seeking);
             }
             function running() { return !audio.paused && !audio.ended; }
@@ -1446,7 +1640,152 @@
             var gridApi = window.JamstashBeatGrid;
             var gridToggle = get('grid-toggle'), gridSet = get('grid-set');
             var gridInfo = get('grid-info');
+            var quantize = false, quantizeButton = get('dj-quantize'), jumpSize = get('dj-jump-size');
+            function beatToolsState() {
+                var available = !field.disabled && !!seekState() && !!gridApi.normalize(marks && marks.grid);
+                quantizeButton.disabled = !available;
+                quantizeButton.setAttribute('aria-pressed', String(quantize));
+                quantizeButton.classList.toggle('lit', quantize && available);
+                quantizeButton.title = available ? 'Quantize ' + (quantize ? 'ON' : 'OFF') : 'Set or analyse a Beat Grid first';
+                jumpSize.disabled = !available;
+                get('dj-jump-back').disabled = get('dj-jump-forward').disabled = !available;
+                loopToolsState();
+            }
+            var loopRange = null, loopIn = null, loopActive = false;
+            var loopSize = get('dj-loop-size'), loopInfo = get('dj-loop-info');
+            var loopOverlay = get('dj-loop-range'), loopMarker = get('dj-loop-in-marker');
+            function minimumLoop() { return audio.mode === 'pcm' ? 0.015 : 1; }
+            function loopToolsState() {
+                var ready = !field.disabled && !!seekState();
+                var grid = gridApi.normalize(marks && marks.grid);
+                var auto = ready && !!grid;
+                // Short seeks can outrun the media pipeline, especially on
+                // WebKit. Leave sub-second loops to the PCM engine.
+                Array.prototype.forEach.call(loopSize.options, function (option) {
+                    option.disabled = !!grid && Number(option.value) * 60 / grid.bpm < minimumLoop() - 1e-9;
+                });
+                if (loopSize.selectedIndex < 0 || loopSize.options[loopSize.selectedIndex].disabled) {
+                    var allowed = Array.prototype.filter.call(loopSize.options, function (option) { return !option.disabled; })[0];
+                    if (allowed) { loopSize.value = allowed.value; }
+                }
+                get('dj-loop-auto').disabled = loopSize.disabled = !auto;
+                get('dj-loop-auto').setAttribute('aria-pressed', String(loopActive));
+                get('dj-loop-auto').classList.toggle('lit', loopActive);
+                get('dj-loop-in').disabled = !ready;
+                get('dj-loop-in').classList.toggle('lit', loopIn != null);
+                get('dj-loop-out').disabled = !ready || loopIn == null;
+                get('dj-loop-exit').disabled = !loopActive;
+                get('dj-loop-re').disabled = !ready || !loopRange || loopActive;
+                get('dj-loop-half').disabled = !ready || !loopRange || (loopRange.end - loopRange.start) / 2 < minimumLoop() - 1e-9;
+                get('dj-loop-double').disabled = !ready || !loopRange || loopRange.start + 2 * (loopRange.end - loopRange.start) > audio.duration + 1e-9;
+                loopInfo.textContent = loopIn != null ? 'IN ' + seekClock(loopIn) + ' · set OUT' : loopRange ?
+                    (loopActive ? 'Loop ' : 'Saved ') + seekClock(loopRange.start) + ' – ' + seekClock(loopRange.end) : 'No loop';
+                var seconds = duration();
+                loopOverlay.hidden = !loopRange || !seconds;
+                loopMarker.hidden = loopIn == null || !seconds;
+                if (!loopOverlay.hidden) {
+                    loopOverlay.style.left = loopRange.start * 100 / seconds + '%';
+                    loopOverlay.style.width = (loopRange.end - loopRange.start) * 100 / seconds + '%';
+                    loopOverlay.classList.toggle('active', loopActive);
+                }
+                if (!loopMarker.hidden) { loopMarker.style.left = loopIn * 100 / seconds + '%'; }
+                painter.loopRange = loopRange;
+                painter.loopActive = loopActive;
+            }
+            function redrawLoop() {
+                loopToolsState();
+                if (active) { painter(marks, span, true, seekTarget); }
+            }
+            function exitLoop() {
+                if (loopActive) { audio.setLoop(null); loopActive = false; redrawLoop(); }
+            }
+            function resetLoop() {
+                if (loopActive) { audio.setLoop(null); }
+                loopRange = loopIn = null; loopActive = false; redrawLoop();
+            }
+            function applyLoop(range, enable) {
+                if (!range || range.end - range.start < minimumLoop() - 1e-9) {
+                    status.textContent = audio.mode === 'pcm' ? 'Loop too short or outside track.' : 'Native loop needs at least 1 s (use PCM for shorter loops).'; return false;
+                }
+                cancelSeek();
+                if (enable) {
+                    try {
+                        if (!audio.setLoop(range)) { throw Error('Loop unavailable'); }
+                    } catch (_) { status.textContent = 'Loop unavailable.'; return false; }
+                    loopRange = audio.loopRange; loopActive = true;
+                } else { loopRange = range; }
+                loopIn = null; status.textContent = ''; redrawLoop(); updateTime(); return true;
+            }
+            function maybeExitLoop(t) {
+                if (loopActive && (t < loopRange.start || t >= loopRange.end)) { exitLoop(); }
+            }
+            get('dj-loop-auto').onclick = function () {
+                var st = seekState();
+                if (!st || !marks.grid) { return; }
+                applyLoop(gridApi.autoLoop(marks.grid, st.time, Number(loopSize.value), st.seconds, quantize), true);
+            };
+            get('dj-loop-in').onclick = function () {
+                var st = seekState(); if (!st) { return; }
+                cancelSeek(); exitLoop(); loopIn = cuePosition(st.time); redrawLoop();
+            };
+            get('dj-loop-out').onclick = function () {
+                var st = seekState(); if (!st || loopIn == null) { return; }
+                applyLoop(gridApi.loopRange(loopIn, cuePosition(st.time), st.seconds, minimumLoop()), true);
+            };
+            get('dj-loop-exit').onclick = function () { cancelSeek(); exitLoop(); };
+            get('dj-loop-re').onclick = function () {
+                if (seekState() && loopRange && applyLoop(loopRange, true)) { jump(loopRange.start, true); updateTime(); }
+            };
+            [['dj-loop-half',0.5],['dj-loop-double',2]].forEach(function (item) {
+                get(item[0]).onclick = function () {
+                    if (seekState() && loopRange) {
+                        applyLoop(gridApi.loopRange(loopRange.start, loopRange.start + (loopRange.end - loopRange.start) * item[1],
+                            audio.duration, minimumLoop()), loopActive);
+                    }
+                };
+            });
+            audio.onlooperror = function () { loopActive = false; redrawLoop(); status.textContent = 'Native loop unavailable.'; };
+            function cuePosition(time) {
+                var t = quantize && marks && gridApi.snap(marks.grid, time, audio.duration);
+                return typeof t === 'number' ? t : time;
+            }
+            quantizeButton.onclick = function () {
+                if (!quantizeButton.disabled) { quantize = !quantize; beatToolsState(); }
+            };
+            // Keep at most one pending jump while a locked PCM crossfade
+            // warms up. Accumulate all requested beats, not just the last click.
+            var pendingJump = null, jumpTimer = null, lastJump = -Infinity;
+            function cancelBeatJump() {
+                clearTimeout(jumpTimer); jumpTimer = pendingJump = null;
+            }
+            function applyBeatJump(target) {
+                cancelBeatJump();
+                if (jump(target, true)) { updateTime(); }
+                // Count from the completed operation, not its start: a slow
+                // waveform redraw must not bypass the audio crossfade gate.
+                lastJump = performance.now();
+            }
+            function beatJump(direction) {
+                var state = seekState();
+                if (!state || field.disabled || !marks.grid) { return; }
+                var target = gridApi.jumpTarget(marks.grid, pendingJump == null ? state.time : pendingJump,
+                    direction * Number(jumpSize.value), state.seconds, quantize);
+                if (target == null) { return; }
+                var wait = 40 - (performance.now() - lastJump);
+                if (audio.mode === 'pcm' && running() && lock.checked && (jumpTimer != null || wait > 0)) {
+                    pendingJump = target;
+                    if (jumpTimer == null) {
+                        jumpTimer = setTimeout(function () {
+                            if (pendingJump != null && !closed && seekState()) { applyBeatJump(pendingJump); }
+                            else { cancelBeatJump(); }
+                        }, wait);
+                    }
+                } else { applyBeatJump(target); }
+            }
+            get('dj-jump-back').onclick = function () { beatJump(-1); };
+            get('dj-jump-forward').onclick = function () { beatJump(1); };
             function gridState() {
+                beatToolsState();
                 if (!marks) { return; }
                 var g = gridApi.normalize(marks.grid);
                 var shown = marks.gridVisible !== false;
@@ -1466,6 +1805,7 @@
             }
             function gridEdit(next) {
                 if (!marks || !next) { return; }
+                cancelBeatJump();
                 marks.grid = next;
                 save();
             }
@@ -1499,6 +1839,7 @@
             });
             get('grid-auto').onclick = function () {
                 if (!marks || !marks.analysis || !marks.analysis.grid) { return; }
+                cancelBeatJump();
                 marks.grid = gridApi.normalize(marks.analysis.grid);
                 if (marks.analysis.bpm) {
                     bpm.value = marks.analysis.bpm;
@@ -1613,6 +1954,7 @@
             }
             function render() {
                 engineStatus();
+                beatToolsState();
                 get('load').disabled = !list.length || running();
                 updateTime();
                 var label = preview || audio.paused ? 'Play' : 'Pause';
@@ -1643,6 +1985,7 @@
             function start(requestAt, cueAt) {
                 requestAt = typeof requestAt === 'number' ? requestAt : inputTime();
                 cancelSeek();
+                if (cueAt != null) { maybeExitLoop(cueAt); }
                 var request = ++attempt;
                 wanted = true; probe.interrupt();
                 function fail() {
@@ -1666,6 +2009,7 @@
                     cancelSeek();
                     if (!seekState() || !isFinite(t)) { throw new Error(); }
                     t = Math.max(0, Math.min(t, audio.duration));
+                    maybeExitLoop(t);
                     if (Math.abs(t - audio.currentTime) < 0.001) { return true; }
                     probe.interrupt();
                     if (gentle) { audio.seekTo(t, true); }
@@ -1691,6 +2035,7 @@
                 }
                 cancelSeek();
                 var token = ++serial;
+                resetLoop();
                 abortScan();
                 waits = unexpected = 0; probe.reset(); painter.waiting = waiting = deferred = false;
                 requested = edited = false;
@@ -1733,10 +2078,14 @@
                     rate(); disable(false); render(); flags(); gridState(); analyse(false);
                 }
             }
-            audio.onloadedmetadata = ready;
+            audio.onready = audio.onloadedmetadata = ready;
+            audio.onretrying = function () {
+                cancelSeek(); abortScan(); requested = false; disable(true);
+                status.textContent = 'Retrying native preload…';
+            };
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
-                cancelSeek(); disable(true); syncSeekAccess(0);
+                cancelSeek(); resetLoop(); disable(true); syncSeekAccess(0);
                 status.textContent = audio.problem || 'Stream error. Check format, login and CORS.';
             };
             audio.ontimeupdate = updateTime;
@@ -1762,7 +2111,7 @@
                 painter.waiting = waiting = true; position(); status.textContent = 'Buffering…';
             };
             audio.onplaying = audio.onseeked = function () {
-                painter.waiting = waiting = false; status.textContent = ''; position();
+                painter.waiting = waiting = false; status.textContent = ''; updateTime(); position();
             };
             seek.onpointerdown = function (e) {
                 if (e.button || !seekState()) { return; }
@@ -1788,7 +2137,7 @@
                 if (preview) { preview = false; render(); }
                 else if (audio.paused) { start(stamp); } else { stop(); }
             }, function () { if (!closed && wanted && running()) { clockGuard.warmUp(); } }));
-            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = audio.currentTime; save(); };
+            get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = cuePosition(audio.currentTime); save(); };
             releases.push(hold(get('hold'), function (stamp) {
                 var paused = audio.paused;
                 if (paused && audio.mode === 'pcm' && seekState() && isFinite(marks.cue)) {
@@ -1804,7 +2153,7 @@
                     var stamp = inputTime(event);
                     cancelSeek(); if (!seekState()) { return; }
                     if (clearing) { marks.hot[i] = null; clearing = false; save(); }
-                    else if (marks.hot[i] == null) { marks.hot[i] = audio.currentTime; save(); }
+                    else if (marks.hot[i] == null) { marks.hot[i] = cuePosition(audio.currentTime); save(); }
                     else if (audio.mode === 'pcm' && audio.paused && isFinite(marks.hot[i])) {
                         preview = false; start(stamp, marks.hot[i]);
                     } else if (jump(marks.hot[i])) { preview = false; start(stamp); }
@@ -1812,6 +2161,7 @@
             });
             bpm.oninput = function () { edited = true; rate(); };
             bpm.onchange = function () {
+                cancelBeatJump();
                 if (!bpm.validity.valid) { bpm.value = ''; }
                 edited = true;
                 marks.bpm = Number(bpm.value) || null;
@@ -1886,6 +2236,7 @@
                 gain: gain, level: get('level'), tempo: function () { return field.disabled ? 0 : tempo(); },
                 update: function (id, data) {
                     if (key !== id || !marks) { return; }
+                    cancelBeatJump();
                     marks = data;
                     if (document.activeElement !== bpm) { bpm.value = marks.bpm || ''; }
                     if (marks.analysis && !cancelScan) { plot(marks.analysis); showEstimate(); }
@@ -1895,7 +2246,7 @@
                     window.removeEventListener('pointerup', rangeUp);
                     window.removeEventListener('pointercancel', rangeCancel);
                     cancelSeek(); painter.cancel(); ++serial; abortScan();
-                    stop(); audio.destroy(); gain.disconnect(); }};
+                    stop(); resetLoop(); audio.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
         // Opening DJ is a user gesture. Start the optional module here; if
@@ -1919,7 +2270,7 @@
             clockLoop.stop();
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
-            zoom.hidden = !active;
+            zoom.hidden = panel.hidden = !active;
             mode.textContent = active ? 'Controls' : 'Mix';
             crossSlot(active);
             monitorSlot(active);
