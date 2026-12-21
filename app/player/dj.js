@@ -298,7 +298,15 @@
         function next() {
             return reader.read().then(function (item) {
                 if (job.cancelled) { throw Error('Cancelled'); }
-                if (item.done) { return new Blob(chunks, {type: response.headers.get('content-type') || ''}); }
+                if (item.done) {
+                    var original = response.headers.get('content-type') || '';
+                    var type = original.split(';')[0].trim().toLowerCase();
+                    // Canonical media types for native Blob playback. Keep
+                    // all other types unchanged; never guess a codec.
+                    if (type === 'audio/x-wav' || type === 'audio/wave' || type === 'audio/vnd.wave') { original = 'audio/wav'; }
+                    if (type === 'audio/mp3' || type === 'audio/x-mp3' || type === 'audio/x-mpeg') { original = 'audio/mpeg'; }
+                    return new Blob(chunks, {type: original});
+                }
                 bytes += item.value.byteLength;
                 if (bytes > compressedLimit) { job.controller.abort(); throw Error('File exceeds 40 MiB'); }
                 chunks.push(item.value);
@@ -490,13 +498,21 @@
         function clearRetired() {
             if (retired) { retired(true); }
         }
-        var native = new Audio(), media = ctx.createMediaElementSource(native);
-        native.crossOrigin = 'anonymous'; native.preload = 'metadata';
-        media.connect(gain);
-        var lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
-            return name in native;
-        })[0];
+        var native, media, lockProp;
+        function createNative() {
+            var next = new Audio();
+            next.crossOrigin = 'anonymous'; next.preload = 'metadata';
+            var nextMedia = ctx.createMediaElementSource(next);
+            nextMedia.connect(gain);
+            native = next; media = nextMedia;
+            lockProp = ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch'].filter(function (name) {
+                return name in native;
+            })[0];
+            listenNative();
+        }
+        createNative();
         var api = {}, mode = 'stream', url = '', objectUrl, job, problem, loading = false;
+        var localBlob = null, nativeExpected = 0, nativeRetried = false, nativePlayed = false;
         var buffer, source, offset = 0, anchor = 0, speed = 1, ended = false, timer;
         var rateWrites = 0, lockWrites = 0, loopRange = null, nativeLoopTimer = null, loopMisses = 0;
         function loopTime(position) {
@@ -524,26 +540,86 @@
             node.loop = !!loopRange;
         }
         function emit(name) { if (api['on' + name]) { api['on' + name](); } }
-        ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
-            'waiting','playing','seeked'].forEach(function (name) {
-            native['on' + name] = function () {
-                if (mode === 'pcm' || loading || !url || (name === 'error' && !native.error)) { return; }
-                if (name === 'play') { startNativeLoop(); }
-                if (name === 'pause' || name === 'error') { stopNativeLoop(); }
-                if (name === 'timeupdate') { nativeLoopTick(); }
-                if (name === 'seeked' || name === 'pause') { nativeLoopTick(true); }
-                if (name === 'ended' && loopRange) {
-                    // An OUT at file end may reach ended before the timer.
-                    try {
-                        native.currentTime = loopRange.start;
-                        native.play().catch(function () { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); });
-                    } catch (_) { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); }
-                    return;
-                }
-                if (name === 'pause' && native.ended && loopRange) { return; }
-                emit(name);
-            };
-        });
+        function retryNativeBlob(badDuration) {
+            // Only recover an initial resource selection failure. Never
+            // replace or restart a playing deck, nor retry indefinitely.
+            if (mode !== 'local' || !localBlob || nativeRetried || nativePlayed ||
+                (!badDuration && (!native.error || native.error.code === 1))) { return false; }
+            nativeRetried = true; loading = true; emit('retrying');
+            var old = objectUrl, retryJob = job, blob = localBlob;
+            function valid() { return job === retryJob && retryJob && !retryJob.cancelled && mode === 'local' && !!url; }
+            function failed() {
+                if (!valid()) { return; }
+                loading = false; problem = 'Native preload retry failed. Try PCM or Load again.'; emit('error');
+            }
+            try {
+                native.pause(); native.removeAttribute('src'); native.load();
+            } catch (_) { failed(); return true; }
+            // A segmented Blob from streaming fetch can confuse the native
+            // decoder. Repack once to a contiguous buffer (bounded by the
+            // existing 40 MiB preload cap); do not re-download the track.
+            Promise.resolve().then(function () { return blob.arrayBuffer(); }).then(function (bytes) {
+                if (!valid()) { return; }
+                localBlob = new Blob([bytes], {type: blob.type});
+                // WebKit may keep a failed decoder pipeline on an existing
+                // HTMLMediaElement even after load(). Replace only the idle
+                // failed deck's element/source, never the shared context,
+                // the mixer gain, or the other deck.
+                var previousMedia = media;
+                createNative(); previousMedia.disconnect();
+                objectUrl = URL.createObjectURL(localBlob);
+                if (old) { URL.revokeObjectURL(old); }
+                native.crossOrigin = null; native.preload = 'metadata';
+                native.src = objectUrl; native.load();
+                loading = false; emit('ready');
+            }).catch(failed);
+            return true;
+        }
+        function nativeFailure(badDuration) {
+            if (retryNativeBlob(badDuration)) { return true; }
+            if (!problem) {
+                var code = native.error && Number(native.error.code) || 0;
+                problem = badDuration ? 'Native preload duration mismatch. Try PCM or Load again.' :
+                    (mode === 'local' ? 'Native preload' : 'Stream') + ' error (media code ' + code +
+                    '). ' + (mode === 'local' ? 'Try PCM or Load again.' : 'Check format, login and CORS.');
+            }
+            return false;
+        }
+        function invalidNativeDuration() {
+            // Known tag durations can differ on transcoded/VBR media. Only
+            // reject clearly impossible initial metadata, not small drift.
+            return mode === 'local' && !nativePlayed && nativeExpected > 0 && native.readyState >= 1 &&
+                isFinite(native.duration) && Math.abs(native.duration - nativeExpected) > Math.max(10, nativeExpected * 0.5);
+        }
+        function listenNative() {
+            var target = native;
+            ['loadedmetadata','error','timeupdate','pause','ended','durationchange','play','seeking',
+                'waiting','playing','seeked'].forEach(function (name) {
+                target['on' + name] = function () {
+                    if (target !== native || mode === 'pcm' || loading || !url || (name === 'error' && !native.error)) { return; }
+                    if (name === 'play') { startNativeLoop(); }
+                    if (name === 'pause' || name === 'error') { stopNativeLoop(); }
+                    if (name === 'playing') { nativePlayed = true; }
+                    if (name === 'error' && nativeFailure(false)) { return; }
+                    if ((name === 'loadedmetadata' || name === 'durationchange') && invalidNativeDuration()) {
+                        if (!nativeFailure(true)) { native.pause(); emit('error'); }
+                        return;
+                    }
+                    if (name === 'timeupdate') { nativeLoopTick(); }
+                    if (name === 'seeked' || name === 'pause') { nativeLoopTick(true); }
+                    if (name === 'ended' && loopRange) {
+                        // An OUT at file end may reach ended before the timer.
+                        try {
+                            native.currentTime = loopRange.start;
+                            native.play().catch(function () { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); });
+                        } catch (_) { loopRange = null; stopNativeLoop(); emit('looperror'); emit('ended'); }
+                        return;
+                    }
+                    if (name === 'pause' && native.ended && loopRange) { return; }
+                    emit(name);
+                };
+            });
+        }
         // A startup measurement is scoped to one request/source. JS clock
         // observation and Worklet acknowledgement are not speaker latency.
         function stopLatency(reason) {
@@ -783,6 +859,7 @@
             loading = true; url = ''; useLock = false; loopRange = null; stopNativeLoop(); detach(); clearStandby(); latency = null; buffer = null;
             native.pause(); native.removeAttribute('src'); native.load();
             if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+            localBlob = null; nativeExpected = 0; nativeRetried = nativePlayed = false;
             offset = anchor = 0; speed = 1; ended = false; problem = null;
         }
         api.loadTrack = function (href, selected, seconds, progress) {
@@ -792,7 +869,7 @@
             mode = selected = selected === 'pcm' || selected === 'local' ? selected : 'stream';
             rateWrites = lockWrites = 0;
             if (mode === 'stream') {
-                native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
+                native.crossOrigin = 'anonymous'; native.preload = 'metadata'; loading = false; native.src = url; native.load(); return;
             }
             var local = job = {controller: new AbortController(), progress: progress, cancelled: false, done: false};
             function valid() { return !local.cancelled && job === local; }
@@ -823,7 +900,11 @@
                         if (!valid()) { return; }
                         if (timedOut) { throw Error('Preload timed out'); }
                         if (selected === 'local') {
-                            objectUrl = URL.createObjectURL(blob);
+                            localBlob = blob; nativeExpected = Number(seconds) || 0;
+                            objectUrl = URL.createObjectURL(localBlob);
+                            // Fetch already enforced CORS. The locally owned
+                            // blob URL does not need a cross-origin request.
+                            native.crossOrigin = null;
                             loading = false; native.preload = 'auto'; native.src = objectUrl; native.load();
                             // The complete Blob is ready even if the browser
                             // defers media metadata until a Play gesture.
@@ -1998,6 +2079,10 @@
                 }
             }
             audio.onready = audio.onloadedmetadata = ready;
+            audio.onretrying = function () {
+                cancelSeek(); abortScan(); requested = false; disable(true);
+                status.textContent = 'Retrying native preload…';
+            };
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
                 cancelSeek(); resetLoop(); disable(true); syncSeekAccess(0);

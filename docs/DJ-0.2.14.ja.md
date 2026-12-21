@@ -39,3 +39,7 @@
 ### r1: 実環境での音声テスト対策
 
 0.2.13 r1 の native Preload と連続 Beat Jump 修正を統合した。最終ソース・再ビルド済み dist について Firefox 162.0.1 / WebKit 27.2 / Chromium 159.0.8154.6 の Beat Grid・Loop・PWA テスト、WebKit / Chromium の音声エンジンテスト（65msの負荷を伴う32回Jump、同時PCMループ100周以上）を再実行し合格した。ブランチ間の移動時にビルドによる dist 差分が残る場合は、0.2.13の仕様書に記載した生成物のみの退避手順を用いる。
+
+### r2: Native Preload デコーダー障害復旧
+
+0.2.13 r2 の初回 Blob 再試行・異常な長さのメタデータ検出・MIME 別名正規化を統合した。失敗デッキ専用の新しい MediaElementAudioSourceNode を接続し、旧接続を解放する。PCM Loop / Key Lock の処理および相手デッキの音声グラフは変更しない。WebKit / Chromium の音声エンジンでは実デコーダー障害注入からの復旧、正常な時間情報、両デッキの音声信号、32回 Jump、同時 PCM Loop 100周以上を確認した。
