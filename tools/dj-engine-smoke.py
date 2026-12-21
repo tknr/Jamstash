@@ -28,7 +28,20 @@ var globals = {settings:{Username:'fixture'}};
 // Minimal Angular adapter: execute the actual DJ directive without booting Jamstash.
 var angular = {module:()=>({directive:(name, parts)=>parts[parts.length-1](player, globals).link(
     {$evalAsync(){},$on(){}}, {on:(event,fn)=>document.querySelector('#open').addEventListener(event,fn),off(){}})})};
-var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[];
+var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[], mediaErrors=[];
+var blobFaults=0, audioBlobs=[];
+var makeObjectURL=URL.createObjectURL.bind(URL);
+URL.createObjectURL=function(blob){
+    if(blob && blob.type && blob.type.startsWith('audio/')){
+        const fault=blobFaults>0;
+        if(fault) blobFaults--;
+        audioBlobs.push({fault,type:blob.type,size:blob.size});
+        // Deliberately give the real media decoder one invalid resource;
+        // the original downloaded Blob is not modified.
+        if(fault) return makeObjectURL(new Blob([new Uint8Array(64)],{type:blob.type}));
+    }
+    return makeObjectURL(blob);
+};
 var allocations={sources:0,worklets:0};
 var RealWorklet=window.AudioWorkletNode;
 if(RealWorklet) window.AudioWorkletNode=function(ctx,name,options){
@@ -36,8 +49,24 @@ if(RealWorklet) window.AudioWorkletNode=function(ctx,name,options){
     return new RealWorklet(ctx,name,options);
 };
 var RealAudio=Audio, realGain=AudioContext.prototype.createGain, realSource=AudioContext.prototype.createBufferSource;
+var realMedia=AudioContext.prototype.createMediaElementSource, mediaMeta=new WeakMap(), nativeReplacements=0;
+AudioContext.prototype.createMediaElementSource=function(a){
+    var node=realMedia.call(this,a), connect=node.connect.bind(node);
+    node.connect=function(target,...args){
+        var deck=gains.indexOf(target)-1;
+        if(deck>=0 && deck<2){
+            if(audios[deck] && audios[deck]!==a) nativeReplacements++;
+            audios[deck]=a;mediaWrites[deck]=mediaMeta.get(a);
+        }
+        return connect(target,...args);
+    };
+    return node;
+};
 window.Audio=function(){
-    var a=new RealAudio(), writes={rate:0,lock:0}; audios.push(a);mediaWrites.push(writes);
+    var a=new RealAudio(), writes={rate:0,lock:0};mediaMeta.set(a,writes);
+    a.addEventListener('error',()=>{mediaErrors.push({deck:audios.indexOf(a),code:a.error&&a.error.code,
+        kind:a.currentSrc.startsWith('blob:')?'blob':a.currentSrc?'media':'empty',
+        ready:a.readyState,network:a.networkState});},true);
     ['playbackRate','preservesPitch','webkitPreservesPitch','mozPreservesPitch'].forEach(name=>{
         var p=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,name);
         if(p && p.get && p.set) Object.defineProperty(a,name,{configurable:true,
@@ -238,6 +267,10 @@ def smoke(page, tracks, actual, server):
     print('Key Lock HTTP 503, unlocked PCM, active playback retry guard and idle retry passed',flush=True)
     load(a,'stream'); load(b,'local')
     assert page.evaluate("audios[1].src.startsWith('blob:')")
+    # Don't click through the initial media resource selection or its
+    # one permitted retry. Require real metadata, not just Blob completion.
+    page.wait_for_function("t=>audios[1].readyState>=1 && !audios[1].error && Math.abs(audios[1].duration-t)<Math.max(2,t*.02)",arg=tracks[1]['duration'],timeout=30000)
+    assert page.evaluate("audios[1].crossOrigin===null && audios[0].crossOrigin==='anonymous'")
     if actual:
         # Real MP3 seeks need metadata. A browser may defer this until
         # playback; obtain it through a genuine Play gesture if necessary.
@@ -269,6 +302,23 @@ def smoke(page, tracks, actual, server):
     for i,deck in enumerate((a,b)):
         if not page.evaluate(f'audios[{i}].paused'):
             deck.locator('.play').click()
+    # Exercise recovery of one actual HTMLMediaElement decoder error,
+    # independently of the ordinary native-preload playback above.
+    a.locator('.play').click()
+    page.wait_for_function("!audios[0].paused && gains[1].peak()>.001")
+    pre=page.evaluate("({errors:mediaErrors.length,blobs:audioBlobs.length,replacements:nativeReplacements,peerTime:audios[0].currentTime,peerSrc:audios[0].src})")
+    page.evaluate('blobFaults=1')
+    load(b,'local')
+    page.wait_for_function("p=>mediaErrors.length>p.errors && audioBlobs.length===p.blobs+2 && nativeReplacements===p.replacements+1 && audios[1].readyState>=1 && !audios[1].error && Math.abs(audios[1].duration-p.expected)<Math.max(2,p.expected*.02)",
+                           arg={**pre,'expected':tracks[1]['duration']},timeout=30000)
+    assert page.evaluate("p=>mediaErrors.slice(p.errors).some(e=>e.deck===1 && e.code>0) && audioBlobs[p.blobs].fault && !audioBlobs[p.blobs+1].fault",pre)
+    assert page.evaluate("audios[1].src.startsWith('blob:') && audios[1].crossOrigin===null")
+    b.locator('.play').click()
+    page.wait_for_function("!audios[1].paused && audios[1].currentTime>.1 && gains[2].peak()>.001",timeout=30000)
+    assert page.evaluate("p=>!audios[0].paused && audios[0].src===p.peerSrc && audios[0].currentTime>p.peerTime && gains[1].peak()>.001",pre)
+    b.locator('.play').click()
+    a.locator('.play').click()
+    print('Native preload: real decoder error, one fresh Blob retry, audible playback and peer continuity PASS',flush=True)
     load(b,'pcm')
     page.wait_for_function("!document.querySelectorAll('.lock')[1].disabled")
     assert not b.locator('.lock').is_checked()
@@ -515,6 +565,10 @@ def main():
             except Exception:
                 print('Browser errors:',errors,flush=True)
                 print('Status:',page.locator('.dj-deck-status').all_text_contents(),flush=True)
+                print('Media diagnostics:',page.evaluate('''()=>({errors:mediaErrors,blobs:audioBlobs,nativeReplacements,
+                    decks:audios.map(m=>({ready:m.readyState,network:m.networkState,paused:m.paused,
+                        duration:m.duration,error:m.error&&{code:m.error.code,message:m.error.message},
+                        kind:m.currentSrc.startsWith('blob:')?'blob':m.currentSrc?'media':'empty'}))})'''),flush=True)
                 print('Key Lock:',page.locator('.mx-keylock-details').all_text_contents(),flush=True)
                 raise
             finally:

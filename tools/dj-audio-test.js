@@ -4,17 +4,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../app/player/dj.js'), 'utf8');
-const audios = [], nodes = [], urls = new Set();
+const audios = [], deckGains = [], nodes = [], urls = new Set();
 let serial = 0, decodeGate;
 class Audio {
     constructor() { this.paused = true; this.ended = false; this.readyState = 0; this.currentTime = 0;
-        this.duration = 20; this.error = null; this.deferMetadata = false; this.r = 1; this.k = true; this.rw = this.kw = 0;
-        this.buffered = {length: 0}; audios.push(this); }
+        this.duration = 20; this.error = null; this.deferMetadata = false; this.failBlobs = 0; this.badDurations = 0; this.r = 1; this.k = true; this.rw = this.kw = 0;
+        this.buffered = {length: 0}; }
     get playbackRate() { return this.r; }
     set playbackRate(x) { this.rw++; this.r = x; }
     get preservesPitch() { return this.k; }
     set preservesPitch(x) { this.kw++; this.k = x; }
-    load() { this.readyState = this.src && !this.deferMetadata ? 4 : 0; if (this.readyState) queueMicrotask(() => this.onloadedmetadata()); }
+    load() {
+        this.error = null;
+        if (this.src && this.src.startsWith('blob:') && this.failBlobs > 0) {
+            this.failBlobs--; this.readyState = 0; this.error = {code: 3};
+            queueMicrotask(() => this.onerror()); return;
+        }
+        this.readyState = this.src && !this.deferMetadata ? 4 : 0;
+        if (this.src && this.src.startsWith('blob:') && this.badDurations>0) {
+            this.badDurations--; this.duration=7056;
+        } else { this.duration=20; }
+        if (this.readyState) queueMicrotask(() => this.onloadedmetadata());
+    }
     pause() { this.paused = true; }
     play() { this.paused = false; return Promise.resolve(); }
     removeAttribute() { this.src = ''; }
@@ -27,7 +38,13 @@ class OfflineAudioContext {
         return {duration, sampleRate:this.rate, numberOfChannels:2, length:Math.ceil(duration*this.rate)};
     }
 }
-const ctx = {currentTime:0, createMediaElementSource:()=>({connect(){},disconnect(){}}),
+const ctx = {currentTime:0, createMediaElementSource:audio=>({connect(gain){
+    let i=deckGains.indexOf(gain);
+    if(i<0){i=deckGains.length;deckGains.push(gain);}
+    const previous=audios[i];
+    if(previous){audio.failBlobs=previous.failBlobs;audio.badDurations=previous.badDurations;}
+    audios[i]=audio;
+},disconnect(){}}),
     createBufferSource() {
         const node = {starts:[], stops:0, values:[], targets:[], connect(target){this.targets.push(target);}, disconnect(){this.disconnected=true;},
             start(...a){this.starts.push(a);}, stop(){this.stops++;}};
@@ -80,6 +97,31 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     assert(a.analysisSrc.startsWith('blob:')); assert(!a.loading); assert.equal(a.readyState,0);
     await a.play(); assert(!a.paused); a.pause(); audios[0].deferMetadata=false; a.onready=null;
     assert(a.lockSupported);
+    // One initial native media failure: retain the complete downloaded
+    // Blob, use a new URL once, and release the old URL.
+    let retries=0;
+    a.onretrying=()=>retries++;
+    audios[0].failBlobs=1;
+    const failedNative=audios[0], peerNative=audios[1];
+    await load(a,'track-a','local');
+    assert.notEqual(audios[0],failedNative); assert.equal(audios[1],peerNative);
+    assert.equal(retries,1); assert.equal(urls.size,1); assert.equal(audios[0].crossOrigin,null);
+    assert(!a.error); assert.equal(a.readyState,4);
+    audios[0].badDurations=1;
+    await load(a,'track-a','local');
+    assert.equal(a.duration,20); assert.equal(retries,2); assert.equal(urls.size,1);
+    // Never silently restart a deck after it has sounded.
+    await a.play(); audios[0].onplaying();
+    audios[0].error={code:3}; audios[0].onerror();
+    assert.equal(retries,2); assert(a.error); a.pause();
+    // Two failures: expose a bounded error, never silently fall back.
+    audios[0].failBlobs=2;
+    await assert.rejects(load(a,'track-a','local'),/Native preload error \(media code 3\)/);
+    assert.equal(retries,3); assert.equal(urls.size,1); assert(a.error);
+    await load(a,'track-a','stream');
+    assert.equal(audios[0].crossOrigin,'anonymous'); assert.equal(urls.size,0); assert(!a.error);
+    await load(a,'track-a','local');
+    assert.equal(audios[0].crossOrigin,null); assert.equal(urls.size,1); a.onretrying=null;
     await load(b,'track-b','pcm'); assert(!b.lockSupported); assert.equal(b.readyState,4);
     assert.equal(b.buffered.end(0),20); assert.equal(b.duration,20);
     await b.play(); const first=nodes.at(-1); assert.deepEqual(first.starts,[[0,0]]);
