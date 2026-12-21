@@ -14,3 +14,10 @@
 ./run_dj_engine_smoke.sh --headless
 ```
 Firefox 162.0.1 / WebKit 27.2 / Chromium 159.0.8154.6 (Edge代替) の実ブラウザで検証する。
+
+## r1: 実環境の回帰テスト対策
+
+- Key Lock中の連続 Jump は、保留中のタイマーがまだ実行されていない場合、40ms経過後も次の入力を同じ待ち行列に累積する。混雑時にも入力を欠落させず、発音切替を必要最小限に抑える。
+- native Preload は Blob の取得完了後に Play を有効とする。WebKitが再生操作までメタデータを保留してもロード待ちで停止しない。シークはメタデータ取得後に有効化する。
+- 音声テストは、実際の AudioBufferSourceNode.start のオフセットとクロックを検証する。32回の連続Jumpの途中で65msの負荷を加え、開始位置の相殺と2回だけの音声ノード開始を確認する。
+- Grunt が生成する追跡済み dist（特に sw.js）は開発環境により更新される。ブランチ切替前に `git status --short` で確認し、生成物のみなら `git stash push -u -m "DJ build outputs" -- dist/` で退避する。テストは `git switch ... && ./run_dj_beatgrid_release.sh && ./run_dj_engine_smoke.sh --headless` のように連結し、切替失敗後に別バージョンをテストしない。

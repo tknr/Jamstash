@@ -35,3 +35,7 @@
 | Chromium 159.0.8154.6 — engine smoke | PASS | PASS |
 
 環境制約により依存導入済みのノードモジュールを使用し、リリーススクリプトの Node テスト・Grunt ビルド・ブラウザテストを個別に実行した。音声エンジンは `run_dj_engine_smoke.sh --headless` を実行した。0.2.14 では各ブラウザで Loop UI と通常 Stream の2回以上の折り返しを確認。WebKit と Chromium で同時 PCM 100周以上、連続32回の Beat Jump、Bend 中の速度変更と解除後の復帰、再生信号、相手デッキへの影響を確認した。Firefox での PCM 音声エンジンの100周テスト、実機 iPhone Safari / Microsoft Edge 本体およびスピーカー出力の実測は含まない。
+
+### r1: 実環境での音声テスト対策
+
+0.2.13 r1 の native Preload と連続 Beat Jump 修正を統合した。最終ソース・再ビルド済み dist について Firefox 162.0.1 / WebKit 27.2 / Chromium 159.0.8154.6 の Beat Grid・Loop・PWA テスト、WebKit / Chromium の音声エンジンテスト（65msの負荷を伴う32回Jump、同時PCMループ100周以上）を再実行し合格した。ブランチ間の移動時にビルドによる dist 差分が残る場合は、0.2.13の仕様書に記載した生成物のみの退避手順を用いる。
