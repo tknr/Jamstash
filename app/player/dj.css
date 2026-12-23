@@ -120,8 +120,8 @@
     grid-template-rows: 104px 48px minmax(60px,1fr) minmax(60px,1fr) 48px 68px 44px;
 }
 #jam-dj .mx-stage article { display: contents; }
-#jam-dj .mx-A { --accent: #6fe3ec; --half: 1 / 4; --edge: 1; --cue: 2; --lane: 2 / 4; }
-#jam-dj .mx-B { --accent: #ffba70; --half: 4 / 7; --edge: 6; --cue: 5; --lane: 4 / 6; }
+#jam-dj .mx-A { --accent: #6fe3ec; --half: 1 / 4; --edge: 1; --cue: 2; --lane: 3; }
+#jam-dj .mx-B { --accent: #ffba70; --half: 4 / 7; --edge: 6; --cue: 5; --lane: 4; }
 #jam-dj .mx-stage div { margin: 0; gap: 3px; flex-wrap: nowrap; min-height: 0; }
 #jam-dj .mx-stage button { font-weight: 600; border-radius: 8px; font-size: 15px; padding: 0 4px; height: 100%; flex: 1; }
 #jam-dj .mx-stage button:disabled { opacity: .45; }
@@ -158,6 +158,9 @@
 }
 #jam-dj .mx-bend { grid-column: var(--edge); grid-row: 5; }
 #jam-dj .mx-bend button { font-size: 25px; }
+/* Row 2 is the shared transport panel (Jump/Pads/Loop/Loop edit).
+   Keep both detail waveforms in their own rows; a spanning canvas
+   would cover the controls even though their DOM boxes are on-screen. */
 #jam-dj .mx-scope {
     grid-column: 2 / 6; grid-row: var(--lane); position: relative; overflow: hidden;
     background: linear-gradient(90deg,#101924,#202c3b 50%,#141e29 50%);
@@ -365,8 +368,19 @@
 #jam-dj .mx-stage[data-panel=hot] .dj-jump-tools,
 #jam-dj .mx-stage .clearPad { display: none; }
 @media (max-width: 579px) {
-    #jam-dj .mx-panel { max-width: 60px; font-size: 12px; }
+    #jam-dj .mx-panel { max-width: 86px; font-size: 12px; }
+    #jam-dj.mx-open header b { font-size: 11px; }
     #jam-dj .mx-stage .dj-beat-tools .dj-quantize { flex-basis: 20%; }
+    /* iOS native select padding can hide a one/two-digit beat count.
+       Keep a compact arrow and the full count without changing semantics. */
+    #jam-dj .mx-stage .dj-loop-size, #jam-dj .mx-stage .dj-jump-size {
+        appearance: none; -webkit-appearance: none;
+        background-image: linear-gradient(45deg, transparent 50%, #c0cdda 50%),
+                          linear-gradient(135deg, #c0cdda 50%, transparent 50%);
+        background-position: calc(100% - 6px) 50%, calc(100% - 3px) 50%;
+        background-size: 3px 3px; background-repeat: no-repeat;
+        padding-left: 2px; padding-right: 10px; text-align-last: center;
+    }
 }
 
 /* Loop range stays in source coordinates; never intercept waveform seek. */
@@ -386,4 +400,5 @@
 @media (max-width: 579px) {
     #jam-dj .mx-stage .dj-loop-tools button, #jam-dj .mx-stage .dj-loop-tools select,
     #jam-dj .mx-stage .dj-loop-edit button { font-size: 10px; padding: 0 1px; }
+    #jam-dj .mx-stage .dj-loop-tools .dj-loop-size { padding: 0 10px 0 2px; }
 }
