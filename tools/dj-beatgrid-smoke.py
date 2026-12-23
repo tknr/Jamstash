@@ -81,6 +81,17 @@ def phase(grid, time):
     return grid['anchorSec'] + round((time - grid['anchorSec']) * grid['bpm'] / 60) * 60 / grid['bpm']
 
 
+def assert_icon(locator, name):
+    svg = locator.locator(f'svg[data-dj-icon="{name}"]')
+    assert svg.count() == 1 and svg.is_visible(), name
+    assert svg.evaluate("""e=>e.namespaceURI==='http://www.w3.org/2000/svg' &&
+        e.getAttribute('aria-hidden')==='true' && e.getAttribute('focusable')==='false' &&
+        e.querySelector('path').getAttribute('d').length>10 &&
+        getComputedStyle(e).fill===getComputedStyle(e).color &&
+        getComputedStyle(e).pointerEvents==='none' &&
+        e.getBoundingClientRect().width>0"""), name
+
+
 def open_dj(page, tracks, source):
     if not source:
         page.wait_for_function("window.angular && angular.element(document.documentElement).injector()")
@@ -94,9 +105,14 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.15' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.15-r1' in page.locator('#jam-dj header b').inner_text()
+    assert_icon(page.locator('.mx-mode'), 'sliders')
+    assert_icon(page.locator('.mx-exit'), 'xmark')
+    assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Controls'
     assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
+    assert_icon(page.locator('.mx-mode'), 'compact-disc')
+    assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Mix'
 
 
 def control(page, deck, selector):
@@ -373,6 +389,8 @@ def test(page, url, tracks, source, touch, screenshot):
     press(a.locator('.grid-toggle'))
     state(page, 0, 'm.gridVisible===true')
     load(page, 1, touch)
+    if screenshot:
+        page.screenshot(path=str(screenshot / 'controls.png'))
     # Verify actual controls are moved rather than duplicated.
     for i in range(2):
         control(page, i, '.lock').evaluate("el=>el.dataset.shared='lock'")
@@ -381,6 +399,8 @@ def test(page, url, tracks, source, touch, screenshot):
     press(page.locator('.mx-mode'))
     monitor = page.locator('.mx-monitor .mx-stats')
     assert monitor.get_attribute('data-shared') == 'monitor'
+    assert_icon(page.locator('.mx-monitor .dj-monitor-label'), 'chart-line')
+    assert monitor.get_attribute('aria-label') == 'Performance monitor'
     press(monitor)
     assert page.locator('.mx-diagnostics').is_visible()
     press(monitor)
@@ -400,8 +420,13 @@ def test(page, url, tracks, source, touch, screenshot):
         assert level.get_attribute('data-shared') == 'level'
         assert lock.is_enabled()
         initial_lock=lock.is_checked()
+        label=page.locator(f'.mx-tools-{side} .dj-lock-label')
+        assert_icon(label, 'lock' if initial_lock else 'lock-open')
+        assert_icon(page.locator(f'.mx-tools-{side} .dj-level-label'), 'volume-high')
         press(lock)
         assert lock.is_checked() != initial_lock
+        assert_icon(label, 'lock-open' if initial_lock else 'lock')
+        assert label.locator(f'svg[data-dj-icon="{"lock" if initial_lock else "lock-open"}"]').is_hidden()
         level.fill(str(37 + 21*i))
         assert int(level.input_value()) == 37 + 21*i
         # Center crossfader = equal-power weight sqrt(0.5) on each deck.
@@ -425,10 +450,19 @@ def test(page, url, tracks, source, touch, screenshot):
         page.wait_for_function("""()=>{let d=document.querySelector('#jam-dj.mx-open');
             return d && d.querySelector('.mx-A .mx-scope').clientWidth>0;}""")
         assert page.locator('#jam-dj.mx-open').evaluate("""d=>{
-            return [...d.querySelectorAll('.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross,.mx-tools input,.mx-tools label,.mx-beat-tools .dj-quantize,.mx-beat-tools .dj-jump-tools button,.mx-beat-tools .dj-jump-size')].every(n=>{
+            return [...d.querySelectorAll('.mx-load .load,.mx-play .play,.mx-scope,.mx-bend button,.mx-cue button,.mx-cross .cross,.mx-tools input,.mx-tools label,.mx-beat-tools .dj-quantize,.mx-beat-tools .dj-jump-tools button,.mx-beat-tools .dj-jump-size')].every(n=>{
                 const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;
             });
         }"""), (width,height)
+        for side in ('A','B'):
+            for selector,name in [('.load','folder-open'),('.play','play'),('.minus','minus'),('.plus','plus')]:
+                button=page.locator(f'.mx-{side} {selector}')
+                assert_icon(button,name)
+                assert button.get_attribute('aria-label') and button.get_attribute('title')
+        assert page.locator('#jam-dj').evaluate("""d=>[...d.querySelectorAll('.mx-mode,.mx-exit,.mx-load .load,.mx-play .play,.mx-bend button')].every(n=>{
+            const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return r.width>0&&r.height>0&&hit&&(n===hit||n.contains(hit));
+        })"""),(width,height)
         for panel_value,selector,count in [
             ('jump','.dj-jump-tools button,.dj-jump-size',3),
             ('hot','.dj-hot-tools .pad',4),
@@ -451,6 +485,12 @@ def test(page, url, tracks, source, touch, screenshot):
                     });
                 }""",[selector,count])
                 assert not blocked,(width,height,panel_value,side,blocked)
+            if panel_value=='jump':
+                for side in ('A','B'):
+                    assert_icon(page.locator(f'.mx-{side} .dj-jump-back'),'chevron-left')
+                    assert_icon(page.locator(f'.mx-{side} .dj-jump-forward'),'chevron-right')
+            if screenshot and panel_value in ('loop','loop-edit') and (width,height) in [(375,667),(1366,768)]:
+                page.screenshot(path=str(screenshot / f'{width}x{height}-{panel_value}.png'))
         page.locator('.mx-panel').select_option('jump')
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
@@ -460,9 +500,15 @@ def test(page, url, tracks, source, touch, screenshot):
     play=page.locator('.mx-A .play')
     play.tap() if touch else play.click()
     page.wait_for_function("document.querySelector('.mx-A .play').getAttribute('aria-label')==='Pause A'")
+    assert_icon(play,'pause')
+    play.locator('svg').evaluate("e=>window.playPauseIcon=e")
     value=float(page.locator('.mx-A .dj-wave').get_attribute('aria-valuenow'))
     page.wait_for_function("t=>+document.querySelector('.mx-A .dj-wave').getAttribute('aria-valuenow')>t+.15", arg=value)
+    assert play.locator('svg').evaluate("e=>e===window.playPauseIcon")
     play.tap() if touch else play.click()
+    page.wait_for_function("document.querySelector('.mx-A .play').getAttribute('aria-label')==='Play A'")
+    assert_icon(play,'play')
+    print('Font Awesome SVG state, accessible names, native hit targets and stable DOM PASS',flush=True)
     assert not errors, errors
     assert not failures, failures
     press(page.locator('.mx-exit'))

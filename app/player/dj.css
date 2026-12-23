@@ -330,11 +330,43 @@
 @media (max-width: 579px), (orientation: portrait) and (max-width: 900px) {
     #jam-dj .mx-stage .mx-tools { grid-row: 8; gap: 3px; padding: 0 3px; }
     #jam-dj .mx-tools label { font-size: 11px; gap: 2px; }
-    #jam-dj .mx-tools .dj-lock-label span { font-size: 0; }
-    #jam-dj .mx-tools .dj-lock-label span::after { content: "Lock"; font-size: 11px; }
-    #jam-dj .mx-tools .dj-level-label span { font-size: 0; }
-    #jam-dj .mx-tools .dj-level-label span::after { content: "Lvl"; font-size: 11px; }
     #jam-dj .mx-tools strong { font-size: 11px; }
+}
+
+/* Font Awesome Free 6.7.2: inline shapes, no font or network dependency.
+   Native buttons/inputs receive all pointer, focus and keyboard events. */
+#jam-dj .dj-icon {
+    display: inline-block; width: 1em; height: 1em; flex: 0 0 auto;
+    fill: currentColor; vertical-align: middle; pointer-events: none;
+}
+#jam-dj .dj-icon-button {
+    display: inline-flex; align-items: center; justify-content: center;
+    gap: .35em; white-space: nowrap;
+}
+#jam-dj .dj-icon-button .dj-icon-text { pointer-events: none; }
+#jam-dj .dj-icon-button:focus-visible, #jam-dj .mx-tools input:focus-visible {
+    outline: 2px solid var(--accent,#6fe3ec); outline-offset: -2px;
+}
+#jam-dj .dj-lock-label .lock:checked ~ [data-dj-icon="lock-open"],
+#jam-dj .dj-lock-label .lock:not(:checked) ~ [data-dj-icon="lock"] { display: none; }
+#jam-dj .dj-lock-label .lock:disabled ~ .dj-icon { opacity: .45; }
+#jam-dj .mx-stage .mx-load .load { flex: 0 0 46px; }
+#jam-dj .mx-stage .mx-load .load .dj-icon { font-size: 19px; }
+#jam-dj .mx-stage .load .dj-icon-text,
+#jam-dj .mx-stage .play .dj-icon-text,
+#jam-dj .mx-stage .mx-bend .dj-icon-text,
+#jam-dj .mx-stage .mx-tools .dj-label-text { display: none; }
+#jam-dj .mx-stage .mx-tools .dj-icon { font-size: 15px; }
+#jam-dj .mx-stage .mx-bend .dj-icon { font-size: 19px; }
+#jam-dj .mx-stage .mx-play .dj-icon { font-size: 23px; }
+/* The abbreviated DJ-specific loop controls keep their textual meanings.
+   On compact panels omit the redundant icon, not the action label. */
+@media (max-width: 900px), (max-height: 560px) {
+    #jam-dj.mx-open header .mx-mode .dj-icon-text,
+    #jam-dj.mx-open header .mx-exit .dj-icon-text,
+    #jam-dj .mx-stage .dj-loop-tools .dj-icon { display: none; }
+    #jam-dj.mx-open header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 40px; }
+    #jam-dj .mx-stage .mx-load .load { flex-basis: 44px; }
 }
 
 /* Beat transport is shared between Controls and Mix. In landscape use the

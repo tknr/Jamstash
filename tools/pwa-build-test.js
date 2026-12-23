@@ -20,7 +20,7 @@ function manifest() {
     return vm.runInContext('({assets:STATIC,version})',context);
 }
 try {
-    for (const name of ['manifest.webmanifest','images/pwa-180.png','images/pwa-192.png','images/pwa-512.png']) {
+    for (const name of ['manifest.webmanifest','images/pwa-180.png','images/pwa-192.png','images/pwa-512.png','FONT-AWESOME-LICENSE.txt']) {
         write(name,fs.readFileSync(path.join(app,name)));
     }
     write('index.html','<link rel="apple-touch-icon" href="images/pwa-180.png">');
@@ -34,6 +34,7 @@ try {
     const first=manifest();
     assert.equal(count,first.assets.length);
     assert(first.assets.includes('./images/pwa-512.png') && first.assets.includes('./player/dj-beatgrid.js'));
+    assert(first.assets.includes('./FONT-AWESOME-LICENSE.txt'));
     assert(!first.assets.some(name=>/rest|audio|credentials|leak|\.map|private/.test(name)));
     build(root,sw);
     assert.equal(manifest().version,first.version);
