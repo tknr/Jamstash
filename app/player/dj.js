@@ -1,4 +1,4 @@
-/* DJ 0.2.14 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.15 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -1281,7 +1281,7 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.14</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.15</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option></select>' +
             '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +

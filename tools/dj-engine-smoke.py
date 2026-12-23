@@ -550,7 +550,18 @@ def smoke(page, tracks, actual, server):
     # wait for pointerup + the audio-thread rate update, rather than race it.
     page.wait_for_function("([i,rate])=>Math.abs(nodes[i].node.playbackRate.value-rate)<.001",
                            arg=[pair[0],rate_before],timeout=3000)
+    # Persistent Pitch fader (separate from the momentary Bend above).
+    pitch=a.locator('.pitch')
+    prior_pitch=pitch.input_value()
+    bounds=page.evaluate('ids=>ids.map(i=>[nodes[i].node.loopStart,nodes[i].node.loopEnd])',pair)
+    pitch.fill('4')
+    page.wait_for_function("i=>Math.abs(nodes[i].node.playbackRate.value-1.04)<.001",arg=pair[0],timeout=3000)
+    page.wait_for_timeout(500)
+    assert page.evaluate('ids=>ids.map(i=>[nodes[i].node.loopStart,nodes[i].node.loopEnd])',pair)==bounds
+    pitch.fill(prior_pitch)
+    page.wait_for_function("([i,rate])=>Math.abs(nodes[i].node.playbackRate.value-rate)<.001",arg=[pair[0],rate_before],timeout=3000)
     assert a.locator('.lock').is_checked() and b.locator('.lock').is_checked()
+    assert a.locator('.lock').is_disabled() and b.locator('.lock').is_disabled()
     assert page.evaluate('nodes.length')==count
     assert page.evaluate('ids=>ids.every(i=>nodes[i].node.loop && !nodes[i].stops)',pair)
     for deck,i in zip((a,b),pair):

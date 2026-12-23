@@ -94,7 +94,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.14' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.15' in page.locator('#jam-dj header b').inner_text()
     assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
 
@@ -280,13 +280,43 @@ def test(page, url, tracks, source, touch, screenshot):
     assert not a.locator('.dj-loop-re').is_disabled()
     press(a.locator('.dj-quantize'))
     press(page.locator('.mx-mode'))
+    # Real clicks/taps on the shared controls. Visibility alone misses
+    # a canvas painted over the transport row (the 0.2.14 regression).
     page.locator('.mx-panel').select_option('loop')
-    assert page.locator('.mx-A .dj-loop-auto').is_visible()
+    ma=page.locator('.mx-A')
+    mb=page.locator('.mx-B')
+    for m in (ma,mb):
+        press(m.locator('.dj-loop-auto'))
+        assert m.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+        press(m.locator('.dj-loop-exit'))
+        assert m.locator('.dj-loop-auto').get_attribute('aria-pressed')=='false'
+        press(m.locator('.dj-loop-re'))
+        assert m.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+        press(m.locator('.dj-loop-exit'))
     page.locator('.mx-panel').select_option('loop-edit')
-    assert page.locator('.mx-A .dj-loop-in').is_visible()
+    def mix_seek(t):
+        wave=ma.locator('.dj-wave')
+        box=wave.bounding_box()
+        point={'x':box['width']*t/tracks[0]['duration'],'y':box['height']/2}
+        wave.tap(position=point) if touch else wave.click(position=point)
+        page.wait_for_function("t=>Math.abs(+document.querySelector('.mx-A .dj-wave').getAttribute('aria-valuenow')-t)<.15",arg=t)
+    press(ma.locator('.dj-quantize'))
+    mix_seek(5.43)
+    press(ma.locator('.dj-loop-in'))
+    assert ma.locator('.dj-loop-in-marker').is_visible()
+    mix_seek(7.43)
+    press(ma.locator('.dj-loop-out'))
+    assert ma.locator('.dj-loop-auto').get_attribute('aria-pressed')=='true'
+    press(ma.locator('.dj-loop-half'))
+    near(float(ma.locator('.dj-loop-range').evaluate("el=>parseFloat(el.style.width)"))*tracks[0]['duration']/100,1,.005)
+    press(ma.locator('.dj-loop-double'))
+    near(float(ma.locator('.dj-loop-range').evaluate("el=>parseFloat(el.style.width)"))*tracks[0]['duration']/100,2,.005)
+    press(ma.locator('.dj-quantize'))
+    page.locator('.mx-panel').select_option('loop')
+    press(ma.locator('.dj-loop-exit'))
     page.locator('.mx-panel').select_option('jump')
     press(page.locator('.mx-mode'))
-    print('Auto/Manual IN/OUT, Q, ×2/÷2, EXIT/RELOOP, native playback wraps and Mix panels PASS',flush=True)
+    print('Auto/Manual IN/OUT, Q, ×2/÷2, EXIT/RELOOP, native playback wraps and actual Mix clicks/taps PASS',flush=True)
 
     # Compare real raster output to verify the toggle, not only label changes.
     a.locator('.dj-wave').scroll_into_view_if_needed()
@@ -399,17 +429,33 @@ def test(page, url, tracks, source, touch, screenshot):
                 const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;
             });
         }"""), (width,height)
-        for panel_value,selector in [('hot','.dj-hot-tools .pad'),('loop','.dj-loop-tools button,.dj-loop-size'),('loop-edit','.dj-loop-edit button')]:
+        for panel_value,selector,count in [
+            ('jump','.dj-jump-tools button,.dj-jump-size',3),
+            ('hot','.dj-hot-tools .pad',4),
+            ('loop','.dj-loop-tools button,.dj-loop-size',4),
+            ('loop-edit','.dj-loop-edit button',4)
+        ]:
             page.locator('.mx-panel').select_option(panel_value)
-            assert page.locator('#jam-dj.mx-open').evaluate("""(d,selector)=>{
-                const elements=[...d.querySelectorAll('.mx-stage '+selector)].filter(n=>n.getBoundingClientRect().width>0);
-                return elements.length>0 && elements.every(n=>{const r=n.getBoundingClientRect();
-                    return r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1;});
-            }""",selector),(width,height,panel_value)
+            # Test each deck's center hit target (including disabled
+            # controls) and ensure its full rectangle avoids the scopes.
+            for side in ('A','B'):
+                blocked=page.locator(f'.mx-{side} .mx-beat-tools').evaluate("""(panel,[selector,count])=>{
+                    const controls=[panel.querySelector('.dj-quantize'),...panel.querySelectorAll(selector)];
+                    if(controls.length!==count+1) return ['wrong count',controls.length];
+                    const scopes=Array.from(document.querySelectorAll('.mx-scope'),el=>el.getBoundingClientRect());
+                    return controls.flatMap(n=>{
+                        const r=n.getBoundingClientRect(), hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+                        const overlapping=scopes.some(w=>r.left<w.right&&r.right>w.left&&r.top<w.bottom&&r.bottom>w.top);
+                        const ok=r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&hit&&(hit===n||n.contains(hit))&&!overlapping;
+                        return ok?[]:[{control:n.className,hit:hit?.className,overlapping,rect:[r.x,r.y,r.width,r.height]}];
+                    });
+                }""",[selector,count])
+                assert not blocked,(width,height,panel_value,side,blocked)
         page.locator('.mx-panel').select_option('jump')
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
     page.set_viewport_size(original)
+    print('Both Mix decks: 4 panels, hit targets and non-overlapping waveforms at 5 viewport sizes PASS',flush=True)
     # Playback and drag/tap seeking still advance the same source-time clock.
     play=page.locator('.mx-A .play')
     play.tap() if touch else play.click()
