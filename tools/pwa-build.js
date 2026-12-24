@@ -14,7 +14,7 @@ const images = /^images\/(?:[\w.-]+\/)*[\w.@-]+\.(?:png|gif|jpe?g|webp|svg|ico)$
 const scripts = /^scripts\/[\w.-]+\.js$/;
 
 function allowed(name) {
-    return name === 'index.html' || name === 'manifest.webmanifest' ||
+    return name === 'index.html' || name === 'manifest.webmanifest' || name === 'FONT-AWESOME-LICENSE.txt' ||
         runtime.has(name) || staticData.has(name) ||
         templates.test(name) || styles.test(name) || images.test(name) || scripts.test(name);
 }
@@ -55,6 +55,7 @@ function build(root, templatePath) {
     }
     const assets = files(root).sort();
     for (const name of runtime) if (!assets.includes(name)) throw Error('Missing runtime asset: ' + name);
+    if (!assets.includes('FONT-AWESOME-LICENSE.txt')) throw Error('Missing Font Awesome license');
     if (!assets.some(name => scripts.test(name)) || !assets.some(name => name.endsWith('.css'))) {
         throw Error('Missing built script or stylesheet');
     }

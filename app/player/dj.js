@@ -1,6 +1,57 @@
-/* DJ 0.2.15 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.15-r1 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
+
+    // Font Awesome Free 6.7.2, Copyright 2024 Fonticons, Inc.
+    // https://github.com/FortAwesome/Font-Awesome/tree/6.7.2/svgs/solid
+    // Icons: CC BY 4.0; original viewBoxes and path data retained.
+    // See FONT-AWESOME-LICENSE.txt. No font, network or JS runtime required.
+    var djIcons = {
+        "play": ["0 0 384 512","M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80L0 432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"],
+        "pause": ["0 0 320 512","M48 64C21.5 64 0 85.5 0 112L0 400c0 26.5 21.5 48 48 48l32 0c26.5 0 48-21.5 48-48l0-288c0-26.5-21.5-48-48-48L48 64zm192 0c-26.5 0-48 21.5-48 48l0 288c0 26.5 21.5 48 48 48l32 0c26.5 0 48-21.5 48-48l0-288c0-26.5-21.5-48-48-48l-32 0z"],
+        "folder-open": ["0 0 576 512","M88.7 223.8L0 375.8 0 96C0 60.7 28.7 32 64 32l117.5 0c17 0 33.3 6.7 45.3 18.7l26.5 26.5c12 12 28.3 18.7 45.3 18.7L416 96c35.3 0 64 28.7 64 64l0 32-336 0c-22.8 0-43.8 12.1-55.3 31.8zm27.6 16.1C122.1 230 132.6 224 144 224l400 0c11.5 0 22 6.1 27.7 16.1s5.7 22.2-.1 32.1l-112 192C453.9 474 443.4 480 432 480L32 480c-11.5 0-22-6.1-27.7-16.1s-5.7-22.2 .1-32.1l112-192z"],
+        "arrows-rotate": ["0 0 512 512","M105.1 202.6c7.7-21.8 20.2-42.3 37.8-59.8c62.5-62.5 163.8-62.5 226.3 0L386.3 160 352 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l111.5 0c0 0 0 0 0 0l.4 0c17.7 0 32-14.3 32-32l0-112c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 35.2L414.4 97.6c-87.5-87.5-229.3-87.5-316.8 0C73.2 122 55.6 150.7 44.8 181.4c-5.9 16.7 2.9 34.9 19.5 40.8s34.9-2.9 40.8-19.5zM39 289.3c-5 1.5-9.8 4.2-13.7 8.2c-4 4-6.7 8.8-8.1 14c-.3 1.2-.6 2.5-.8 3.8c-.3 1.7-.4 3.4-.4 5.1L16 432c0 17.7 14.3 32 32 32s32-14.3 32-32l0-35.1 17.6 17.5c0 0 0 0 0 0c87.5 87.4 229.3 87.4 316.7 0c24.4-24.4 42.1-53.1 52.9-83.8c5.9-16.7-2.9-34.9-19.5-40.8s-34.9 2.9-40.8 19.5c-7.7 21.8-20.2 42.3-37.8 59.8c-62.5 62.5-163.8 62.5-226.3 0l-.1-.1L125.6 352l34.4 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L48.4 288c-1.6 0-3.2 .1-4.8 .3s-3.1 .5-4.6 1z"],
+        "arrow-rotate-left": ["0 0 512 512","M125.7 160l50.3 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L48 224c-17.7 0-32-14.3-32-32L16 64c0-17.7 14.3-32 32-32s32 14.3 32 32l0 51.2L97.6 97.6c87.5-87.5 229.3-87.5 316.8 0s87.5 229.3 0 316.8s-229.3 87.5-316.8 0c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0c62.5 62.5 163.8 62.5 226.3 0s62.5-163.8 0-226.3s-163.8-62.5-226.3 0L125.7 160z"],
+        "lock": ["0 0 448 512","M144 144l0 48 160 0 0-48c0-44.2-35.8-80-80-80s-80 35.8-80 80zM80 192l0-48C80 64.5 144.5 0 224 0s144 64.5 144 144l0 48 16 0c35.3 0 64 28.7 64 64l0 192c0 35.3-28.7 64-64 64L64 512c-35.3 0-64-28.7-64-64L0 256c0-35.3 28.7-64 64-64l16 0z"],
+        "lock-open": ["0 0 576 512","M352 144c0-44.2 35.8-80 80-80s80 35.8 80 80l0 48c0 17.7 14.3 32 32 32s32-14.3 32-32l0-48C576 64.5 511.5 0 432 0S288 64.5 288 144l0 48L64 192c-35.3 0-64 28.7-64 64L0 448c0 35.3 28.7 64 64 64l320 0c35.3 0 64-28.7 64-64l0-192c0-35.3-28.7-64-64-64l-32 0 0-48z"],
+        "volume-high": ["0 0 640 512","M533.6 32.5C598.5 85.2 640 165.8 640 256s-41.5 170.7-106.4 223.5c-10.3 8.4-25.4 6.8-33.8-3.5s-6.8-25.4 3.5-33.8C557.5 398.2 592 331.2 592 256s-34.5-142.2-88.7-186.3c-10.3-8.4-11.8-23.5-3.5-33.8s23.5-11.8 33.8-3.5zM473.1 107c43.2 35.2 70.9 88.9 70.9 149s-27.7 113.8-70.9 149c-10.3 8.4-25.4 6.8-33.8-3.5s-6.8-25.4 3.5-33.8C475.3 341.3 496 301.1 496 256s-20.7-85.3-53.2-111.8c-10.3-8.4-11.8-23.5-3.5-33.8s23.5-11.8 33.8-3.5zm-60.5 74.5C434.1 199.1 448 225.9 448 256s-13.9 56.9-35.4 74.5c-10.3 8.4-25.4 6.8-33.8-3.5s-6.8-25.4 3.5-33.8C393.1 284.4 400 271 400 256s-6.9-28.4-17.7-37.3c-10.3-8.4-11.8-23.5-3.5-33.8s23.5-11.8 33.8-3.5zM301.1 34.8C312.6 40 320 51.4 320 64l0 384c0 12.6-7.4 24-18.9 29.2s-25 3.1-34.4-5.3L131.8 352 64 352c-35.3 0-64-28.7-64-64l0-64c0-35.3 28.7-64 64-64l67.8 0L266.7 40.1c9.4-8.4 22.9-10.4 34.4-5.3z"],
+        "chart-line": ["0 0 512 512","M64 64c0-17.7-14.3-32-32-32S0 46.3 0 64L0 400c0 44.2 35.8 80 80 80l400 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L80 416c-8.8 0-16-7.2-16-16L64 64zm406.6 86.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L320 210.7l-57.4-57.4c-12.5-12.5-32.8-12.5-45.3 0l-112 112c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L240 221.3l57.4 57.4c12.5 12.5 32.8 12.5 45.3 0l128-128z"],
+        "xmark": ["0 0 384 512","M342.6 150.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192 210.7 86.6 105.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L146.7 256 41.4 361.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192 301.3 297.4 406.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.3 256 342.6 150.6z"],
+        "chevron-left": ["0 0 320 512","M9.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l192 192c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L77.3 256 246.6 86.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-192 192z"],
+        "chevron-right": ["0 0 320 512","M310.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-192 192c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L242.7 256 73.4 86.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l192 192z"],
+        "sliders": ["0 0 512 512","M0 416c0 17.7 14.3 32 32 32l54.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-246.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 384c-17.7 0-32 14.3-32 32zm128 0a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zM320 256a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zm32-80c-32.8 0-61 19.7-73.3 48L32 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l246.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48l54.7 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-54.7 0c-12.3-28.3-40.5-48-73.3-48zM192 128a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm73.3-64C253 35.7 224.8 16 192 16s-61 19.7-73.3 48L32 64C14.3 64 0 78.3 0 96s14.3 32 32 32l86.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 128c17.7 0 32-14.3 32-32s-14.3-32-32-32L265.3 64z"],
+        "compact-disc": ["0 0 512 512","M0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256zm256 32a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm-96-32a96 96 0 1 0 192 0 96 96 0 1 0 -192 0zM96 240c0-35 17.5-71.1 45.2-98.8S205 96 240 96c8.8 0 16-7.2 16-16s-7.2-16-16-16c-45.4 0-89.2 22.3-121.5 54.5S64 194.6 64 240c0 8.8 7.2 16 16 16s16-7.2 16-16z"],
+        "repeat": ["0 0 512 512","M0 224c0 17.7 14.3 32 32 32s32-14.3 32-32c0-53 43-96 96-96l160 0 0 32c0 12.9 7.8 24.6 19.8 29.6s25.7 2.2 34.9-6.9l64-64c12.5-12.5 12.5-32.8 0-45.3l-64-64c-9.2-9.2-22.9-11.9-34.9-6.9S320 19.1 320 32l0 32L160 64C71.6 64 0 135.6 0 224zm512 64c0-17.7-14.3-32-32-32s-32 14.3-32 32c0 53-43 96-96 96l-160 0 0-32c0-12.9-7.8-24.6-19.8-29.6s-25.7-2.2-34.9 6.9l-64 64c-12.5 12.5-12.5 32.8 0 45.3l64 64c9.2 9.2 22.9 11.9 34.9 6.9s19.8-16.6 19.8-29.6l0-32 160 0c88.4 0 160-71.6 160-160z"],
+        "arrow-right-from-bracket": ["0 0 512 512","M502.6 278.6c12.5-12.5 12.5-32.8 0-45.3l-128-128c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L402.7 224 192 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l210.7 0-73.4 73.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0l128-128zM160 96c17.7 0 32-14.3 32-32s-14.3-32-32-32L96 32C43 32 0 75 0 128L0 384c0 53 43 96 96 96l64 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-64 0c-17.7 0-32-14.3-32-32l0-256c0-17.7 14.3-32 32-32l64 0z"],
+        "rotate-left": ["0 0 512 512","M48.5 224L40 224c-13.3 0-24-10.7-24-24L16 72c0-9.7 5.8-18.5 14.8-22.2s19.3-1.7 26.2 5.2L98.6 96.6c87.6-86.5 228.7-86.2 315.8 1c87.5 87.5 87.5 229.3 0 316.8s-229.3 87.5-316.8 0c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0c62.5 62.5 163.8 62.5 226.3 0s62.5-163.8 0-226.3c-62.2-62.2-162.7-62.5-225.3-1L185 183c6.9 6.9 8.9 17.2 5.2 26.2s-12.5 14.8-22.2 14.8L48.5 224z"],
+        "minus": ["0 0 448 512","M432 256c0 17.7-14.3 32-32 32L48 288c-17.7 0-32-14.3-32-32s14.3-32 32-32l352 0c17.7 0 32 14.3 32 32z"],
+        "plus": ["0 0 448 512","M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 144L48 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l144 0 0 144c0 17.7 14.3 32 32 32s32-14.3 32-32l0-144 144 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-144 0 0-144z"],
+        "trash-can": ["0 0 448 512","M135.2 17.7C140.6 6.8 151.7 0 163.8 0L284.2 0c12.1 0 23.2 6.8 28.6 17.7L320 32l96 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L32 96C14.3 96 0 81.7 0 64S14.3 32 32 32l96 0 7.2-14.3zM32 128l384 0 0 320c0 35.3-28.7 64-64 64L96 512c-35.3 0-64-28.7-64-64l0-320zm96 64c-8.8 0-16 7.2-16 16l0 224c0 8.8 7.2 16 16 16s16-7.2 16-16l0-224c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16l0 224c0 8.8 7.2 16 16 16s16-7.2 16-16l0-224c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16l0 224c0 8.8 7.2 16 16 16s16-7.2 16-16l0-224c0-8.8-7.2-16-16-16z"]
+    };
+    function iconSvg(name) {
+        var icon = djIcons[name];
+        return '<svg class="dj-icon" data-dj-icon="' + name + '" viewBox="' + icon[0] +
+            '" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><path d="' +
+            icon[1] + '"/></svg>';
+    }
+    function iconContent(name, caption) {
+        return iconSvg(name) + (caption ? '<span class="dj-icon-text">' + caption + '</span>' : '');
+    }
+    // All strings are fixed control names, never track metadata. Keep the
+    // button and its existing pointer/keyboard handlers; only update changed
+    // children (no per-frame DOM churn).
+    function iconButton(cls, name, label, caption, extra) {
+        return '<button class="' + cls + ' dj-icon-button" aria-label="' + label + '" title="' + label +
+            '" data-dj-button-icon="' + name + '"' + (extra || '') + '>' + iconContent(name, caption) + '</button>';
+    }
+    function iconState(button, name, label, caption) {
+        if (button.getAttribute('data-dj-button-icon') === name && button.getAttribute('aria-label') === label &&
+            button.textContent === (caption || '')) { return; }
+        button.setAttribute('data-dj-button-icon', name);
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        button.innerHTML = iconContent(name, caption);
+    }
 
     function clock(t) {
         if (!isFinite(t)) { return '--:--'; }
@@ -201,7 +252,7 @@
     function deckHTML(side) {
         return '<section aria-label="Deck ' + side + '">' +
             '<div><strong>DECK ' + side + '</strong><select class="tracks" aria-label="Queue"></select>' +
-            '<button class="load">Load ' + side + '</button></div>' +
+            iconButton('load', 'folder-open', 'Load ' + side, 'Load ' + side) + '</div>' +
             '<p class="titleLine">No track</p><p class="dj-deck-status" role="status"></p>' +
             '<div class="dj-engine-row"><label>Engine (next Load) <select class="dj-engine">' +
             '<option value="pcm" selected>PCM 24 kHz (Eco)</option>' +
@@ -214,7 +265,8 @@
             '<i class="dj-flag" hidden>C</i><i class="dj-flag" hidden>1</i><i class="dj-flag" hidden>2</i>' +
             '<i class="dj-flag" hidden>3</i><i class="dj-flag" hidden>4</i><i class="dj-needle"></i><span class="dj-seek-target" hidden></span></div>' +
             '<div class="dj-analysis"><span class="dj-info">Load a track</span>' +
-            '<button class="dj-use" hidden>Use BPM</button><button class="dj-scan">Scan</button></div>' +
+            '<button class="dj-use" hidden>Use BPM</button>' +
+            iconButton('dj-scan', 'arrows-rotate', 'Scan', 'Scan') + '</div>' +
             '<div class="dj-grid-tools" role="group" aria-label="Beat Grid editing">' +
             '<button class="grid-toggle" aria-pressed="true">GRID ON</button>' +
             '<button class="grid-set" title="Set current position as confirmed bar beat 1">SET 1</button>' +
@@ -226,26 +278,28 @@
             '<output class="grid-info" aria-live="polite">No grid</output></div>' +
             '<div class="dj-beat-tools" role="group" aria-label="Deck ' + side + ' beat tools">' +
             '<button class="dj-quantize" aria-label="Deck ' + side + ' Quantize" aria-pressed="false" title="Snap cue positions and beat jumps">Q</button>' +
-            '<div class="dj-jump-tools"><button class="dj-jump-back" aria-label="Deck ' + side + ' jump backward">−</button>' +
+            '<div class="dj-jump-tools">' + iconButton('dj-jump-back', 'chevron-left', 'Deck ' + side + ' jump backward', '') +
             '<select class="dj-jump-size" aria-label="Deck ' + side + ' beat jump size">' +
             '<option value="1">1</option><option value="2">2</option><option value="4" selected>4</option>' +
             '<option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select>' +
-            '<button class="dj-jump-forward" aria-label="Deck ' + side + ' jump forward">+</button></div>' +
+            iconButton('dj-jump-forward', 'chevron-right', 'Deck ' + side + ' jump forward', '') + '</div>' +
             '<div class="dj-hot-tools"><button class="pad">1</button><button class="pad">2</button>' +
-            '<button class="pad">3</button><button class="pad">4</button><button class="clearPad">Clear</button></div>' +
+            '<button class="pad">3</button><button class="pad">4</button>' +
+            iconButton('clearPad', 'trash-can', 'Clear Hot Cue', 'Clear') + '</div>' +
             '<div class="dj-loop-tools" role="group" aria-label="Auto Loop">' +
             '<select class="dj-loop-size" aria-label="Deck ' + side + ' loop beats">' +
             '<option value="0.25">¼</option><option value="0.5">½</option><option value="1">1</option>' +
             '<option value="2">2</option><option value="4" selected>4</option><option value="8">8</option>' +
             '<option value="16">16</option><option value="32">32</option><option value="64">64</option></select>' +
-            '<button class="dj-loop-auto" aria-label="Auto Loop" aria-pressed="false">Auto</button>' +
-            '<button class="dj-loop-exit">Exit</button><button class="dj-loop-re" aria-label="Reloop" title="Reloop">RE</button></div>' +
+            iconButton('dj-loop-auto', 'repeat', 'Auto Loop', 'Auto', ' aria-pressed="false"') +
+            iconButton('dj-loop-exit', 'arrow-right-from-bracket', 'Exit Loop', 'Exit') +
+            iconButton('dj-loop-re', 'rotate-left', 'Reloop', 'RE') + '</div>' +
             '<div class="dj-loop-edit" role="group" aria-label="Manual Loop and length">' +
             '<button class="dj-loop-in">IN</button><button class="dj-loop-out">OUT</button>' +
             '<button class="dj-loop-half" aria-label="Halve loop length">÷2</button><button class="dj-loop-double" aria-label="Double loop length">×2</button></div>' +
             '<output class="dj-loop-info" aria-live="polite">No loop</output></div>' +
             '<input aria-label="Seek" class="seek" type="range" min="0" max="1" step="0.01" value="0">' +
-            '<div><button class="play">Play</button><button class="set">Set CUE</button>' +
+            '<div>' + iconButton('play', 'play', 'Play ' + side, 'Play') + '<button class="set">Set CUE</button>' +
             '<button class="hold">CUE</button><span class="mark"></span></div>' +
             '<div><label>Original BPM <input class="bpm" type="number" min="1" max="999" step="0.01" inputmode="decimal"></label>' +
             '<button class="dj-half" aria-label="Halve original BPM">÷2</button>' +
@@ -254,10 +308,14 @@
             '<div><output class="percent"></output><select class="span" aria-label="Pitch range">' +
             '<option value="6">±6%</option><option value="8" selected>±8%</option>' +
             '<option value="10">±10%</option><option value="16">±16%</option></select>' +
-            '<label class="dj-lock-label"><input type="checkbox" checked class="lock" aria-label="Deck ' + side + ' Key lock"><span>Key lock</span></label></div>' +
+            '<label class="dj-lock-label" title="Key Lock"><input type="checkbox" checked class="lock" aria-label="Deck ' + side + ' Key lock">' +
+                iconSvg('lock') + iconSvg('lock-open') + '<span class="dj-label-text">Key lock</span></label></div>' +
             '<input type="range" aria-label="Pitch" class="pitch" min="-8" max="8" step="0.01" value="0">' +
-            '<div><button class="minus">Bend −</button><button class="reset">Reset</button><button class="plus">Bend +</button></div>' +
-            '</fieldset><label class="dj-level-label"><span>Level</span><input type="range" class="level" value="85" aria-label="Deck ' + side + ' Level"></label></section>';
+            '<div>' + iconButton('minus', 'minus', 'Pitch bend down', 'Bend') +
+            iconButton('reset', 'arrow-rotate-left', 'Reset pitch', 'Reset') +
+            iconButton('plus', 'plus', 'Pitch bend up', 'Bend') + '</div>' +
+            '</fieldset><label class="dj-level-label" title="Deck ' + side + ' Level">' + iconSvg('volume-high') +
+            '<span class="dj-label-text">Level</span><input type="range" class="level" value="85" aria-label="Deck ' + side + ' Level"></label></section>';
     }
 
     function performanceDeck(side) {
@@ -1281,10 +1339,11 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.15</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.15-r1</b>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option></select>' +
-            '<button class="mx-mode">Mix</button><button class="mx-exit">Exit DJ</button></header>' +
+            iconButton('mx-mode', 'compact-disc', 'Switch to Mix', 'Mix') +
+            iconButton('mx-exit', 'xmark', 'Exit DJ', 'Exit DJ') + '</header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div>' +
             '<div class="mx-tools"><div class="mx-tools-a" role="group" aria-label="Deck A mixer"><strong>A</strong></div>' +
@@ -1293,7 +1352,8 @@
             '<div class="mx-options"><label>Wave FPS <select class="mx-limit">' +
             '<option value="auto">Auto</option><option>60</option><option>30</option></select></label>' +
             '<label><input type="checkbox" class="mx-smooth" checked> Smooth scroll</label>' +
-            '<label class="dj-monitor-label"><input type="checkbox" class="mx-stats"> Monitor</label>' +
+            '<label class="dj-monitor-label" title="Performance monitor"><input type="checkbox" class="mx-stats" aria-label="Performance monitor">' +
+            iconSvg('chart-line') + '<span class="dj-label-text">Monitor</span></label>' +
             '<label><input type="checkbox" class="mx-defer"> Defer new scans during playback</label></div>' +
             '<div class="mx-keylock-panel"><span class="mx-keylock-state" role="status">Key Lock: Checking</span>' +
             '<button class="mx-keylock-retry" disabled>Retry Key Lock</button>' +
@@ -1455,6 +1515,8 @@
                 lock.title = pcm && running() ? 'Pause to change Key lock' :
                     (!audio.lockSupported ? 'Key lock unavailable' : '');
                 lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
+                var lockHint = lock.title || 'Key Lock ' + (lock.checked ? 'ON' : 'OFF');
+                if (lock.parentNode.title !== lockHint) { lock.parentNode.title = lockHint; }
                 var hint = !audio.lockSupported ? (support.state === 'Initializing' ? 'Key lock initializing' :
                     'Key lock unavailable') :
                     (running() ? 'Pause to change Key lock' : 'Key lock ' + (pcmLock ? 'ON' : 'OFF'));
@@ -1850,7 +1912,7 @@
             };
             function finishScan() {
                 cancelScan = null;
-                scan.textContent = 'Rescan';
+                iconState(scan, 'arrows-rotate', 'Rescan', 'Rescan');
             }
             function abortScan() {
                 if (cancelScan) { cancelScan(); }
@@ -1871,11 +1933,11 @@
                 if (!force && defer.checked && decks.some(function (d) { return d.running(); })) {
                     deferred = true;
                     info.textContent = 'Deferred until pause';
-                    scan.textContent = 'Scan now';
+                    iconState(scan, 'arrows-rotate', 'Scan now', 'Scan now');
                     return;
                 }
                 deferred = false;
-                scan.textContent = 'Cancel';
+                iconState(scan, 'xmark', 'Cancel scan', 'Cancel');
                 info.textContent = 'Queued…';
                 cancelScan = window.JamstashAnalyse(audio.analysisSrc, seconds, function (message) {
                     if (token === serial && info.textContent !== message) { info.textContent = message; }
@@ -1958,8 +2020,7 @@
                 get('load').disabled = !list.length || running();
                 updateTime();
                 var label = preview || audio.paused ? 'Play' : 'Pause';
-                play.setAttribute('aria-label', label + (index ? ' B' : ' A'));
-                play.textContent = active ? (label === 'Play' ? '▶' : 'Ⅱ') : label;
+                iconState(play, label === 'Play' ? 'play' : 'pause', label + (index ? ' B' : ' A'), label);
             }
             function drawMarks() {
                 flags();
@@ -2211,10 +2272,6 @@
                 cancelSeek(); painter.cancel();
                 transfers.forEach(function (transfer) { transfer(active); });
                 rate();
-                get('minus').textContent = active ? '−' : 'Bend −';
-                get('plus').textContent = active ? '+' : 'Bend +';
-                get('minus').setAttribute('aria-label', 'Pitch bend down');
-                get('plus').setAttribute('aria-label', 'Pitch bend up');
                 get('set').textContent = active ? 'SET' : 'Set CUE';
                 render();
             }
@@ -2271,7 +2328,8 @@
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
             zoom.hidden = panel.hidden = !active;
-            mode.textContent = active ? 'Controls' : 'Mix';
+            iconState(mode, active ? 'sliders' : 'compact-disc', active ? 'Switch to Controls' : 'Switch to Mix',
+                active ? 'Controls' : 'Mix');
             crossSlot(active);
             monitorSlot(active);
             decks.forEach(function (d) { d.layout(); });

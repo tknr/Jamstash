@@ -98,6 +98,19 @@ def test(page, context, url, assets, version, args):
         page.wait_for_function("window.angular && angular.element(document.documentElement).injector()")
         assert page.locator('[dj-mode]').count()==1
         assert page.evaluate("""async()=>{
+            const r=await fetch('FONT-AWESOME-LICENSE.txt');
+            return r.ok && (await r.text()).includes('CC BY 4.0 License');
+        }""")
+        if not page.locator('[dj-mode]').is_visible():
+            page.locator('#menu-toggle').click()
+        page.locator('[dj-mode]').click()
+        page.locator('#jam-dj.mx-open').wait_for()
+        assert page.locator('.mx-A .play svg[data-dj-icon="play"]').is_visible()
+        assert page.locator('.mx-A .load svg[data-dj-icon="folder-open"]').is_visible()
+        assert page.locator('.mx-exit svg[data-dj-icon="xmark"]').is_visible()
+        page.locator('.mx-exit').click()
+        print('Offline inline DJ icons and bundled attribution PASS',flush=True)
+        assert page.evaluate("""async()=>{
             const r=await fetch('images/pwa-512.png');return r.ok && (await r.blob()).size>0;
         }""")
         assert page.evaluate("""async probes=>(await Promise.all(probes.map(async p=>{

@@ -445,6 +445,11 @@ module.exports = function (grunt) {
         grunt.fail.fatal('Missing or stale DJ runtime asset: ' + target);
       }
     });
+    if (!grunt.file.exists(appConfig.dist + '/FONT-AWESOME-LICENSE.txt') ||
+        grunt.file.read(appConfig.app + '/FONT-AWESOME-LICENSE.txt') !==
+        grunt.file.read(appConfig.dist + '/FONT-AWESOME-LICENSE.txt')) {
+      grunt.fail.fatal('Missing or stale Font Awesome license in dist');
+    }
     grunt.log.ok('DJ Worker, Beat Grid and Key Lock runtime assets verified.');
   });
 
