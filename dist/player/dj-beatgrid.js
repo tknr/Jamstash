@@ -41,6 +41,30 @@
         var target = seconds + beats * 60 / grid.bpm;
         return quantize ? snap(grid, target, duration) : Math.max(0, Math.min(duration, target));
     }
+    // Positive = follower ahead. Express the shortest difference in beats
+    // and in real milliseconds at the master's current playback speed.
+    function phase(master, follower) {
+        var a = normalized(master.grid), b = normalized(follower.grid);
+        if (!a || !b || !finite(master.time) || !finite(follower.time) ||
+            !finite(master.rate) || master.rate <= 0) { return null; }
+        var beats = (follower.time - b.anchorSec) * b.bpm / 60 -
+            (master.time - a.anchorSec) * a.bpm / 60;
+        beats -= Math.floor(beats + 0.5);
+        return {beats: beats, ms: beats * 60000 / (a.bpm * master.rate)};
+    }
+    function syncPlan(master, follower) {
+        var diff = phase(master, follower);
+        if (!diff || !finite(follower.seconds) || follower.seconds <= 0) { return null; }
+        var period = 60 / follower.grid.bpm;
+        var target = follower.time - diff.beats * period;
+        var bounds = follower.loop || {start: 0, end: follower.seconds};
+        // OUT and the end of the track are exclusive. Try the adjacent
+        // equivalent beat, never clamp to an off-phase boundary or exit a loop.
+        if (target < bounds.start) { target += period; }
+        else if (target >= bounds.end) { target -= period; }
+        if (!(target >= bounds.start && target < bounds.end && target < follower.seconds)) { return null; }
+        return {time: target, pitch: (master.grid.bpm * master.rate / follower.grid.bpm - 1) * 100};
+    }
     function loopRange(start, end, duration, minimum) {
         minimum = minimum == null ? 0.015 : minimum;
         if (!finite(start) || !finite(end) || !finite(duration) || !finite(minimum) ||
@@ -197,6 +221,6 @@
         return normalized({bpm: bpm, anchorSec: Math.round(phaseSec * 10000) / 10000,
             beatsPerBar: 4, confidence: confidence, manual: false});
     }
-    return {normalize: normalized, each: each, visible: visible, nearest: nearest, beatAt: beatAt,
+    return {phase: phase, syncPlan: syncPlan, normalize: normalized, each: each, visible: visible, nearest: nearest, beatAt: beatAt,
         shift: shift, withBpm: withBpm, detect: detect, snap: snap, jumpTarget: jumpTarget, loopRange: loopRange, autoLoop: autoLoop, wrapLoop: wrapLoop};
 }));

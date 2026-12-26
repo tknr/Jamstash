@@ -1,15 +1,15 @@
 # Jamstash Development Status
 
-更新基準: 2026-12-24（JST）。新しいリリース・実機確認・仕様変更時に更新する。
+更新基準: 2026-12-26（JST）。新しいリリース・実機確認・仕様変更時に更新する。
 固定的な開発環境・方針は [AI_CONTEXT.md](AI_CONTEXT.md) と [../AGENTS.md](../AGENTS.md)。
 
-## 現在の確認済みベース
+## 実機確認済みベース
 
 - DJ Mode: **0.2.15-r1**（Jamstash 本体の package.json バージョン 4.7.4 とは別管理）
 - GitHub ブランチ: `feature/dj-mode-0.2.15-r1`
 - 確認時の HEAD: [ce66171ec778348964d28ef12f1df6800b9d829d](https://github.com/tknr/Jamstash/commit/ce66171ec778348964d28ef12f1df6800b9d829d)
 - ユーザーによる 0.2.15-r1 の実機確認と push が完了。以下のテスト結果は添付ログと既存検証に基づく。
-- この文書追加は DJ Mode のバージョンを変更しない。
+- 0.2.16 は同版を取り込んだ master の c15090f を基点とする。実機確認は別途必要。
 
 ## 確認済みの開発内容
 
@@ -29,7 +29,7 @@
 [0.2.13](DJ-0.2.13.ja.md)、[0.2.14](DJ-0.2.14.ja.md)、
 [0.2.15](DJ-0.2.15.ja.md)、[0.2.15-r1](DJ-0.2.15-r1.ja.md)。
 
-## 直近リリースの検証
+## 0.2.15-r1 の検証
 
 | テスト | 0.2.15-r1 結果 |
 | --- | --- |
@@ -53,8 +53,7 @@ Yarn の既存 peer dependency 警告は残るが、直近ビルドは成功し�
 
 ## 未解決事項・現行仕様の制限
 
-- SYNC は相手 Deck の BPM に一度合わせる Tempo Sync のみ。
-  拍位置、Master Deck、位相の継続的な追従は未実装。
+- Beat Sync は一度だけ補正する。小節頭の一致、継続位相補正、Master Pitch 追従は未実装。
 - Beat Grid は一定テンポを基本とする。倍/半 BPM や長いイントロ、テンポ変動などは
   解析結果によって手動補正が必要。
 - PCM は両 Deck 合計 192 MiB の容量上限。Eco (24 kHz) と HQ (44.1 kHz) を維持する。
@@ -64,23 +63,33 @@ Yarn の既存 peer dependency 警告は残るが、直近ビルドは成功し�
 - 3 Band EQ、Filter、VU Meter、FX、DJ Library の一括解析・Saved Loop、MIDI は今後の候補。
 - iOS MIDI 接続、独立ヘッドホン出力、実機の物理レイテンシーは別途検証が必要。
 
-## 次の課題: DJ Mode 0.2.16（開発方針案）
+## DJ Mode 0.2.16
 
-ベース: `feature/dj-mode-0.2.15-r1`。
-次のブランチ候補: `feature/dj-mode-0.2.16`。
+開発ブランチ `feature/dj-mode-0.2.16`。[操作・検証手順](DJ-0.2.16.ja.md)。
 
-- [ ] Tempo Sync の互換性を維持し、Beat Sync と切り替え可能にする。
-- [ ] BPM・Beat Grid・共通 AudioContext のクロックを使い、SYNC 操作時に拍位相を補正する。
-- [ ] Master Deck の A/B 指定、AUTO / Manual、基準デッキの状態表示。
-- [ ] Phase Meter、先行/遅延方向と位相差、Grid 不明時の無効表示。
-- [ ] Key Lock / Loop / Pitch Bend / Quantize と共存し、無関係な Deck と保存データを変更しない。
-- [ ] Pitch Range 超過、未解析、停止、曲端、Loop 範囲等で安全に制御する。
-- [ ] Mix の省スペース化と既存の5画面サイズ・操作パネルの非重複を維持する。
-- [ ] 位相差、60秒以上のドリフト、Master切替、安定した低レイテンシー再生の回帰テスト。
-- [ ] 既存のリリースゲートに新規テストを統合し、指定ブラウザで合格する。
+- Tempo（既定）は従来の速度合わせを維持。Beat は両 Deck 再生中に Master 以外の SYNC で
+  一度だけ Grid のテンポと位相を合わせる。AUTO / A / B 切替、先行・遅延を示す Phase Meter を追加。
+- PCM は共通 AudioContext 時刻を使用。Native はシーク精度に依存する。Loop 外への移動を防ぎ、
+  範囲超過・未解析・停止・Bend 中は補正しない。保存形式、解析、Key Lock 処理は変更しない。
+- リリーステストに Grid 計算、5 画面サイズのヘッダー、3 ブラウザの PCM クリック測定を追加。
+  120 BPM で 60 秒以上を測り、各拍の位相差の絶対値が 30 ms 以下か確認する。
 
-PCM の同期後位相差 30 ms 以下（120 BPM）は提案された初期目標で、達成済みの数値ではない。
-0.2.16 は一度の同期を先行し、継続位相補正・Master Pitch への自動追従は次段階とする。
+### 0.2.16 自動検証（2026-12-26）
+
+Debian 13 のヘッドレス環境で Node DJ/PWA、構文、新規 Grunt ビルド、3 ブラウザの
+dist UI・PWA、ソース版の PCM 測定、WebKit / Chromium の音声エンジン回帰が合格。
+Firefox の音声出力には PulseAudio の仮想出力を利用。同期試験は合成クリック、PCM Eco、
+Key Lock OFF。120 BPM で 60.5 秒間の音声グラフを測定したリリーステストの結果を示す。
+
+| Playwright | 最初の差 (ms) | 最大絶対差 (ms) | ドリフト (ms) |
+| --- | ---: | ---: | ---: |
+| Firefox 162.0.1 | +0.023 | 0.680 | +0.658 |
+| WebKit 27.2 | 0.000 | 0.000 | 0.000 |
+| Chromium 159.0.8154.6（Edge 代替） | 0.000 | 0.000 | 0.000 |
+
+小数第 3 位までの測定値で、実音源や出力機器での保証値ではない。
+別途、Key Lock・Quantize・Loop 併用、Master 切替、保存値の維持も確認した。
+Ubuntu 実環境、Edge 本体、iPhone SE3 Safari、物理出力の同期精度は未確認。
 
 ## 将来ロードマップ（案・未実装）
 
