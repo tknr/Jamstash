@@ -434,3 +434,33 @@
     #jam-dj .mx-stage .dj-loop-edit button { font-size: 10px; padding: 0 1px; }
     #jam-dj .mx-stage .dj-loop-tools .dj-loop-size { padding: 0 10px 0 2px; }
 }
+
+/* Shared Beat Sync toolbar. Keep a single row above the Mix waveforms. */
+#jam-dj header .mx-sync-mode, #jam-dj header .mx-sync-master {
+    height: 32px; padding: 0 5px; font-size: 13px; font-weight: 600;
+}
+#jam-dj .mx-sync-mode[aria-pressed=true] { background: #19545a; border-color: #6fe3ec; }
+#jam-dj .mx-phase {
+    flex: 0 0 90px; position: relative; text-align: center; white-space: nowrap;
+    font: 600 13px/24px system-ui,sans-serif; font-variant-numeric: tabular-nums;
+    background: linear-gradient(90deg,#405064 49%,#eef4ff 49% 51%,#405064 51%) bottom / 100% 4px no-repeat;
+    padding-bottom: 5px;
+}
+#jam-dj .mx-phase[aria-disabled=false]::after {
+    content: ""; position: absolute; bottom: 0; left: clamp(0px,var(--phase),100% - 4px);
+    width: 4px; height: 7px; border-radius: 2px; background: #6fe3ec;
+}
+#jam-dj .mx-phase[data-master=A]::after { background: #ffba70; }
+#jam-dj .mx-phase[aria-disabled=true] { opacity: .6; }
+@media (max-width: 760px) {
+    #jam-dj header b { display: none; }
+    #jam-dj header { gap: 3px; }
+    #jam-dj header .mx-recover:not([hidden]) ~ .mx-zoom { display: none; }
+}
+@media (max-width: 579px) {
+    #jam-dj header .mx-sync-mode, #jam-dj header .mx-sync-master,
+    #jam-dj header .mx-panel, #jam-dj header .mx-zoom { font-size: 12px; padding: 0 2px; }
+    #jam-dj header .mx-sync-master { width: 66px; }
+    #jam-dj header .mx-phase { flex: 0 1 72px; font-size: 11px; }
+    #jam-dj.mx-open header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 32px; padding: 0 3px; }
+}

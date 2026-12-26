@@ -596,6 +596,7 @@ def smoke(page, tracks, actual, server):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--track-a');parser.add_argument('--track-b');parser.add_argument('--headed',action='store_true')
+    parser.add_argument('--sync-only', action='store_true', help='Measure PCM beats on the audio graph for 60 seconds')
     browser_options(parser, default=os.environ.get('DJ_BROWSER', 'webkit'))
     args=parser.parse_args()
     # Keep the older direct-invocation executable override working.
@@ -604,7 +605,12 @@ def main():
     if bool(args.track_a)!=bool(args.track_b):
         parser.error('Supply both --track-a and --track-b, or neither')
     with TemporaryDirectory() as folder, sync_playwright() as pw:
-        tmp=Path(folder); tracks=[make_track(tmp,0,args.track_a),make_track(tmp,1,args.track_b)]
+        tmp=Path(folder)
+        if args.sync_only:
+            from dj_sync_smoke import sync_tracks, sync_smoke
+            tracks=sync_tracks(tmp)
+        else:
+            tracks=[make_track(tmp,0,args.track_a),make_track(tmp,1,args.track_b)]
         for name in ('dj.js','dj.css','dj-analysis.js','dj-beatgrid.js'):
             shutil.copy(ROOT/'app/player'/name,tmp/name)
         (tmp/'player').mkdir();shutil.copy(ROOT/'app/player/dj-worker.js',tmp/'player/dj-worker.js')
@@ -621,7 +627,11 @@ def main():
             page.goto(f'http://127.0.0.1:{server.server_port}/')
             try:
                 verify_version(browser,args,page)
-                smoke(page,tracks,bool(args.track_a),server);assert not errors,errors
+                if args.sync_only:
+                    sync_smoke(page,tracks)
+                else:
+                    smoke(page,tracks,bool(args.track_a),server)
+                assert not errors,errors
                 print('DJ engine smoke PASS',flush=True)
             except Exception:
                 print('Browser errors:',errors,flush=True)

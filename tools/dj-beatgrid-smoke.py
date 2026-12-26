@@ -105,7 +105,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.15-r1' in page.locator('#jam-dj header b').inner_text()
+    assert '0.2.16' in page.locator('#jam-dj header b').text_content()
     assert_icon(page.locator('.mx-mode'), 'sliders')
     assert_icon(page.locator('.mx-exit'), 'xmark')
     assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Controls'
@@ -444,6 +444,14 @@ def test(page, url, tracks, source, touch, screenshot):
     press(monitor)
     print('Default PCM Eco / shared Monitor, Lock and Level controls PASS',flush=True)
     # Mix waveform and transport remain visible on compact displays.
+    assert page.locator('.mx-sync-mode').inner_text() == 'Tempo'
+    press(page.locator('.mx-sync-mode'))
+    assert page.locator('.mx-phase').inner_text() == '—'
+    page.locator('.mx-sync-master').select_option('B')
+    press(page.locator('.mx-mode'))
+    assert page.locator('.mx-sync-master').input_value() == 'B'
+    press(page.locator('.mx-mode'))
+    page.locator('.mx-sync-master').select_option('auto')
     original = page.viewport_size
     for width,height in [(375,667),(375,540),(667,375),(667,300),(1366,768)]:
         page.set_viewport_size(dict(width=width,height=height))
@@ -459,7 +467,7 @@ def test(page, url, tracks, source, touch, screenshot):
                 button=page.locator(f'.mx-{side} {selector}')
                 assert_icon(button,name)
                 assert button.get_attribute('aria-label') and button.get_attribute('title')
-        assert page.locator('#jam-dj').evaluate("""d=>[...d.querySelectorAll('.mx-mode,.mx-exit,.mx-load .load,.mx-play .play,.mx-bend button')].every(n=>{
+        assert page.locator('#jam-dj').evaluate("""d=>[...d.querySelectorAll('.mx-sync-mode,.mx-sync-master,.mx-phase,.mx-zoom,.mx-panel,.mx-stage .sync,.mx-mode,.mx-exit,.mx-load .load,.mx-play .play,.mx-bend button')].every(n=>{
             const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
             return r.width>0&&r.height>0&&hit&&(n===hit||n.contains(hit));
         })"""),(width,height)

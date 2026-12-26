@@ -38,6 +38,7 @@ for browser in firefox webkit "$EDGE_BROWSER"; do
     fi
   fi
   "$py" tools/dj-beatgrid-smoke.py "${args[@]}"
+  "$py" tools/dj-engine-smoke.py --sync-only "${args[@]}"
   "$py" tools/pwa-smoke.py "${args[@]}"
 done
 echo "DJ Beat Grid and PWA release gate PASS (Edge target tested with $EDGE_BROWSER)"
