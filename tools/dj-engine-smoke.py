@@ -28,7 +28,7 @@ var globals = {settings:{Username:'fixture'}};
 // Minimal Angular adapter: execute the actual DJ directive without booting Jamstash.
 var angular = {module:()=>({directive:(name, parts)=>parts[parts.length-1](player, globals).link(
     {$evalAsync(){},$on(){}}, {on:(event,fn)=>document.querySelector('#open').addEventListener(event,fn),off(){}})})};
-var audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[], mediaErrors=[];
+var channelInputs=[], audios=[], mediaWrites=[], nodes=[], gains=[], contexts=[], mediaErrors=[];
 var blobFaults=0, audioBlobs=[];
 var makeObjectURL=URL.createObjectURL.bind(URL);
 URL.createObjectURL=function(blob){
@@ -53,7 +53,9 @@ var realMedia=AudioContext.prototype.createMediaElementSource, mediaMeta=new Wea
 AudioContext.prototype.createMediaElementSource=function(a){
     var node=realMedia.call(this,a), connect=node.connect.bind(node);
     node.connect=function(target,...args){
-        var deck=gains.indexOf(target)-1;
+        // Each native source (including a replacement) connects to its stable strip input.
+        if(!channelInputs.includes(target)) channelInputs.push(target);
+        var deck=channelInputs.indexOf(target);
         if(deck>=0 && deck<2){
             if(audios[deck] && audios[deck]!==a) nativeReplacements++;
             audios[deck]=a;mediaWrites[deck]=mediaMeta.get(a);
@@ -169,6 +171,56 @@ def make_track(tmp, i, original):
     return dict(name=f'Track {i}',artist='Fixture',url=name,id=i,duration=seconds,bpm=[164.72,173.36][i])
 
 
+def mixer_response(page):
+    # Render the production strip offline, independent of device output volume.
+    source = (ROOT/'app/player/dj.js').read_text(encoding='utf-8')
+    strip = source[source.index('    function channelStrip('):source.index('    function levelMeter(')]
+    results = page.evaluate("""async () => {
+    """ + strip + """
+        const results = {};
+        for (const [name,hz,value] of [['Flat',1000,0],['Gain',1000,6],['Low',60,-12],
+            ['Mid',1000,-12],['High',10000,-12],['LP',4000,-100],['HP',80,100],['Reset',1000,0],
+            ['KillLow',50,['Low']],['KillMid',1000,['Mid']],['KillHigh',12000,['High']],
+            ['KeepMid',1000,['Low','High']],['KeepLow',50,['Mid','High']],
+            ['KeepHigh',12000,['Low','Mid']],['Silence',1000,['Low','Mid','High']]]) {
+            const ctx = new OfflineAudioContext(2,24000,48000);
+            const eq = channelStrip(ctx,ctx.destination);
+            const src = ctx.createBufferSource(), buf = ctx.createBuffer(2,24000,48000);
+            for(let i=0;i<24000;i++) {
+                const x=.25*Math.sin(2*Math.PI*hz*i/48000);
+                buf.getChannelData(0)[i]=x;
+                buf.getChannelData(1)[i]=-x;
+            }
+            src.buffer=buf; src.connect(eq.input);
+            if(Array.isArray(value)) {
+                value.forEach(band=>eq.kill(band,true));
+            } else if(name==='Reset') {
+                eq.kill('Mid',true); eq.kill('Mid',false);
+                eq.set('Filter',100); eq.set('Filter',0);
+                eq.set('Mid',-12); eq.set('Mid',0);
+            } else if(name!=='Flat') eq.set(['LP','HP'].includes(name)?'Filter':name,value);
+            src.start();
+            const out=await ctx.startRendering();
+            const l=out.getChannelData(0), r=out.getChannelData(1);
+            let power=0;
+            for(let i=12000;i<24000;i++) {
+                if(!Number.isFinite(l[i]+r[i]) || Math.abs(l[i]+r[i])>1e-5) throw Error('stereo mismatch');
+                power+=l[i]*l[i];
+            }
+            results[name]=10*Math.log10(Math.max(1e-15,power/12000*32));
+            eq.destroy();
+        }
+        return results;
+    }""")
+    for name, target in [('Flat',0),('Reset',0),('Gain',6),('Low',-12),('Mid',-12),('High',-12)]:
+        assert abs(results[name]-target) < .75, results
+    assert results['LP'] < -45 and results['HP'] < -45, results
+    for band in ('Low','Mid','High'):
+        assert results['Kill'+band] < -40 and abs(results['Keep'+band]) < .15, results
+    assert results['Silence'] < -100, results
+    print('Mixer dB', {k:round(v,2) for k,v in results.items()}, flush=True)
+
+
 def smoke(page, tracks, actual, server):
     # Use cached synthetic peaks so the test isolates playback instead of scanning.
     page.evaluate('''async tracks=>{
@@ -219,6 +271,34 @@ def smoke(page, tracks, actual, server):
     a.locator('.play').click()
     page.wait_for_function('nodes.length===1 && nodes[0].starts===1 && gains[1].peak()>0.001', timeout=30000)
     assert prepared==page.evaluate('({...allocations})'), 'Unlocked PCM Play allocated a voice'
+    if not actual:
+        page.locator('.mx-mixer').click()
+        bank_a,bank_b=[page.locator('.mx-'+side+' .dj-eq') for side in 'AB']
+        meter = bank_a.locator('.dj-vu')
+        page.wait_for_function("document.querySelector('.mx-A .dj-vu').getAttribute('aria-valuenow') > -20")
+        before_level = page.evaluate('gains[1].peak()')
+        for button in bank_a.locator('.dj-kills button').all():
+            button.click()
+        page.wait_for_function('gains[1].peak()<.00001')
+        page.wait_for_function("document.querySelector('.mx-A .dj-vu').getAttribute('aria-valuenow') == -48")
+        for button in bank_a.locator('.dj-kills button').all():
+            button.click()
+        page.wait_for_function('x=>Math.abs(gains[1].peak()-x)<.005', arg=before_level)
+        bank_a.locator('.dj-eq-gain').fill('6')
+        page.wait_for_function('x=>gains[1].peak()>1.8*x', arg=before_level)
+        bank_a.locator('.dj-eq-filter').fill('100')
+        page.wait_for_function('gains[1].peak()<.001')
+        for band in ('Filter','Gain'):
+            bank_a.get_by_role('button',name='Reset Deck A '+band,exact=True).click()
+        page.wait_for_function('x=>Math.abs(gains[1].peak()-x)<.005', arg=before_level)
+        page.locator('.cross').fill('100')
+        page.wait_for_function('gains[1].peak()<.001')
+        assert float(meter.get_attribute('aria-valuenow')) > -20
+        page.wait_for_function("document.querySelector('.mx-cross .dj-vu').getAttribute('aria-valuenow') == -48")
+        page.locator('.cross').fill('50')
+        page.locator('.mx-mode').click()
+        assert page.evaluate('nodes.length===1 && !nodes[0].stops')
+        print('Live gain/filter reset, pre-fader and master meters, voice continuity PASS',flush=True)
     retry_lock=page.locator('.mx-keylock-retry')
     assert retry_lock.is_disabled()
     before=page.evaluate('nodes.map(n=>[n.starts,n.stops])')
@@ -283,6 +363,20 @@ def smoke(page, tracks, actual, server):
         b.locator('.seek').evaluate("el=>{el.value=90;el.oninput();el.onchange()}")
     a.locator('.play').click(); b.locator('.play').click()
     page.wait_for_function('!audios[0].paused && !audios[1].paused && gains[1].peak()>0.001 && gains[2].peak()>0.001',timeout=30000)
+    if not actual:
+        # Stream and native preload share the PCM strip without sharing EQ settings.
+        page.locator('.mx-mixer').click()
+        bank_a,bank_b=[page.locator('.mx-'+side+' .dj-eq') for side in 'AB']
+        baseline=page.evaluate('[gains[1].peak(),gains[2].peak()]')
+        bank_a.locator('.dj-eq-gain').fill('-6')
+        page.wait_for_function('x=>Math.abs(gains[1].peak()/x[0]-.501)<.03 && Math.abs(gains[2].peak()/x[1]-1)<.03',arg=baseline)
+        bank_b.locator('.dj-eq-filter').fill('100')
+        page.wait_for_function('gains[2].peak()<.001')
+        bank_a.get_by_role('button',name='Reset Deck A Gain',exact=True).click()
+        bank_b.get_by_role('button',name='Reset Deck B Filter',exact=True).click()
+        page.wait_for_function('x=>x.every((v,i)=>Math.abs(gains[i+1].peak()/v-1)<.03)',arg=baseline)
+        page.locator('.mx-mode').click()
+        print('Stream / native preload isolation and neutral reset PASS',flush=True)
     b.locator('.sync').click()
     page.locator('.mx-stats').check(); page.locator('.mx-limit').select_option('30')
     page.locator('.mx-mode').click()
@@ -628,6 +722,7 @@ def main():
             try:
                 verify_version(browser,args,page)
                 if args.sync_only:
+                    mixer_response(page)
                     sync_smoke(page,tracks)
                 else:
                     smoke(page,tracks,bool(args.track_a),server)

@@ -105,7 +105,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.17' in page.locator('#jam-dj header b').text_content()
+    assert '0.2.18-r2' in page.locator('#jam-dj header b').text_content()
     assert_icon(page.locator('.mx-mode'), 'sliders')
     assert_icon(page.locator('.mx-exit'), 'xmark')
     assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Controls'
@@ -397,6 +397,45 @@ def test(page, url, tracks, source, touch, screenshot):
         control(page, i, '.level').evaluate("el=>el.dataset.shared='level'")
     page.locator('.mx-stats').evaluate("el=>el.dataset.shared='monitor'")
     press(page.locator('.mx-mode'))
+    mixer=page.locator('.mx-mixer')
+    press(mixer)
+    assert page.locator('.mx-console').is_visible()
+    assert not page.locator('.mx-panel').is_visible()
+    for side in ('A','B'):
+        row=page.locator(f'.mx-{side} .dj-eq')
+        for name in ['High','Mid','Low','Filter','Gain']:
+            slider=row.locator('.dj-eq-'+name.lower())
+            slider.fill('5' if side=='A' else '-4')
+            assert slider.get_attribute('aria-label')==f'Deck {side} {name}'
+    kills=page.locator('.dj-kills button')
+    assert kills.count()==6
+    for i in [0,2,4]:
+        press(kills.nth(i))
+    assert 'dj-kill-active' in mixer.get_attribute('class')
+    press(page.locator('.mx-mode'))
+    assert page.locator('section .dj-eq').count()==0
+    press(mixer)
+    for i,side in enumerate('AB'):
+        bank=page.locator(f'.mx-{side} .dj-eq')
+        sliders=bank.locator('.dj-knob input')
+        assert sliders.evaluate_all('(els)=>els.map(e=>Number(e.value))') == [5 if i==0 else -4]*5
+        for j,button in enumerate(bank.locator('.dj-kills button').all()):
+            assert button.get_attribute('aria-pressed')==str((3*i+j)%2==0).lower()
+            if (3*i+j)%2==0:
+                press(button)
+        for button in bank.locator('.dj-eq-row button').all():
+            press(button)
+        assert sliders.evaluate_all('(els)=>els.every(e=>e.value==="0")')
+    assert 'dj-kill-active' not in mixer.get_attribute('class')
+    knob=page.locator('.mx-A .band-mid .dj-knob')
+    knob.hover()
+    page.mouse.down()
+    page.mouse.move(10,0,steps=4)
+    page.mouse.up()
+    assert float(knob.locator('input').input_value())>0
+    press(page.locator('.mx-A .band-mid button'))
+    press(mixer)
+    page.locator('.mx-panel').select_option('jump')
     monitor = page.locator('.mx-monitor .mx-stats')
     assert monitor.get_attribute('data-shared') == 'monitor'
     assert_icon(page.locator('.mx-monitor .dj-monitor-label'), 'chart-line')
@@ -471,6 +510,12 @@ def test(page, url, tracks, source, touch, screenshot):
             const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
             return r.width>0&&r.height>0&&hit&&(n===hit||n.contains(hit));
         })"""),(width,height)
+        assert page.locator('.mx-cross').evaluate("""row=>{
+            const [a,b]=row.querySelectorAll('span:not(.dj-vu)');
+            const slider=row.querySelector('.cross').getBoundingClientRect();
+            return a.getBoundingClientRect().right<=slider.left && b.getBoundingClientRect().left>=slider.right;
+        }"""),(width,height)
+        assert page.locator('.mx-stage .dj-vu:visible').count()==3
         for panel_value,selector,count in [
             ('jump','.dj-jump-tools button,.dj-jump-size',3),
             ('hot','.dj-hot-tools .pad',4),
@@ -483,8 +528,9 @@ def test(page, url, tracks, source, touch, screenshot):
             # controls) and ensure its full rectangle avoids the scopes.
             for side in ('A','B'):
                 blocked=page.locator(f'.mx-{side} .mx-beat-tools').evaluate("""(panel,[selector,count])=>{
-                    const controls=[panel.querySelector('.dj-quantize'),...panel.querySelectorAll(selector)];
-                    if(controls.length!==count+1) return ['wrong count',controls.length];
+                    const controls=[...panel.querySelectorAll(selector)];
+                    if(controls.length!==count) return ['wrong count',controls.length];
+                    controls.unshift(panel.querySelector('.dj-quantize'));
                     const scopes=Array.from(document.querySelectorAll('.mx-scope'),el=>el.getBoundingClientRect());
                     return controls.flatMap(n=>{
                         const r=n.getBoundingClientRect(), hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
@@ -501,10 +547,25 @@ def test(page, url, tracks, source, touch, screenshot):
             if screenshot and panel_value in ('loop','loop-edit') and (width,height) in [(375,667),(1366,768)]:
                 page.screenshot(path=str(screenshot / f'{width}x{height}-{panel_value}.png'))
         page.locator('.mx-panel').select_option('jump')
+        press(mixer)
+        assert page.locator('.mx-console .dj-knob:visible').count()==10
+        assert page.locator('.mx-console .dj-vu:visible').count()==3
+        assert page.locator(".dj-kills button").evaluate_all("(bs)=>bs.length===6 && bs.every(b=>b.offsetHeight>=30)")
+        blocked=page.locator('.mx-console').evaluate("""stage=>{
+            return [...stage.querySelectorAll('.dj-knob,.dj-eq button,.level,.play,.sync,.set,.hold,.cross')].filter(el=>{
+                const r=el.getBoundingClientRect(), hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+                return !r.width || !r.height || r.top<0 || r.bottom>innerHeight+1 || r.left<0 ||
+                    r.right>innerWidth+1 || !hit || !el.contains(hit);
+            }).map(el=>el.outerHTML.slice(0,90))
+        }""")
+        assert not blocked,(width,height,blocked)
+        if screenshot:
+            page.screenshot(path=str(screenshot / f'{width}x{height}-mixer.png'))
+        press(mixer)
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
     page.set_viewport_size(original)
-    print('Both Mix decks: 5 panels, hit targets and non-overlapping waveforms at 5 viewport sizes PASS',flush=True)
+    print('Mixer plus both Mix decks: 5 panels, hit targets and non-overlapping waveforms at 5 viewport sizes PASS',flush=True)
     # Playback and drag/tap seeking still advance the same source-time clock.
     play=page.locator('.mx-A .play')
     play.tap() if touch else play.click()
