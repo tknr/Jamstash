@@ -1,4 +1,4 @@
-/* DJ 0.2.18-r2 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.18-r3 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -20,7 +20,8 @@
         "chevron-left": ["0 0 320 512","M9.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l192 192c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L77.3 256 246.6 86.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-192 192z"],
         "chevron-right": ["0 0 320 512","M310.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-192 192c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L242.7 256 73.4 86.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l192 192z"],
         "sliders": ["0 0 512 512","M0 416c0 17.7 14.3 32 32 32l54.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-246.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 384c-17.7 0-32 14.3-32 32zm128 0a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zM320 256a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zm32-80c-32.8 0-61 19.7-73.3 48L32 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l246.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48l54.7 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-54.7 0c-12.3-28.3-40.5-48-73.3-48zM192 128a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm73.3-64C253 35.7 224.8 16 192 16s-61 19.7-73.3 48L32 64C14.3 64 0 78.3 0 96s14.3 32 32 32l86.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 128c17.7 0 32-14.3 32-32s-14.3-32-32-32L265.3 64z"],
-        "compact-disc": ["0 0 512 512","M0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256zm256 32a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm-96-32a96 96 0 1 0 192 0 96 96 0 1 0 -192 0zM96 240c0-35 17.5-71.1 45.2-98.8S205 96 240 96c8.8 0 16-7.2 16-16s-7.2-16-16-16c-45.4 0-89.2 22.3-121.5 54.5S64 194.6 64 240c0 8.8 7.2 16 16 16s16-7.2 16-16z"],
+        "record-vinyl": ["0 0 512 512","M0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256zm256-96a96 96 0 1 1 0 192 96 96 0 1 1 0-192zm0 224a128 128 0 1 0 0-256 128 128 0 1 0 0 256zm0-96a32 32 0 1 0 0-64 32 32 0 1 0 0 64z"],
+        "gear": ["0 0 512 512","M495.9 166.6c3.2 8.7 .5 18.4-6.4 24.6l-43.3 39.4c1.1 8.3 1.7 16.8 1.7 25.4s-.6 17.1-1.7 25.4l43.3 39.4c6.9 6.2 9.6 15.9 6.4 24.6c-4.4 11.9-9.7 23.3-15.8 34.3l-4.7 8.1c-6.6 11-14 21.4-22.1 31.2c-5.9 7.2-15.7 9.6-24.5 6.8l-55.7-17.7c-13.4 10.3-28.2 18.9-44 25.4l-12.5 57.1c-2 9.1-9 16.3-18.2 17.8c-13.8 2.3-28 3.5-42.5 3.5s-28.7-1.2-42.5-3.5c-9.2-1.5-16.2-8.7-18.2-17.8l-12.5-57.1c-15.8-6.5-30.6-15.1-44-25.4L83.1 425.9c-8.8 2.8-18.6 .3-24.5-6.8c-8.1-9.8-15.5-20.2-22.1-31.2l-4.7-8.1c-6.1-11-11.4-22.4-15.8-34.3c-3.2-8.7-.5-18.4 6.4-24.6l43.3-39.4C64.6 273.1 64 264.6 64 256s.6-17.1 1.7-25.4L22.4 191.2c-6.9-6.2-9.6-15.9-6.4-24.6c4.4-11.9 9.7-23.3 15.8-34.3l4.7-8.1c6.6-11 14-21.4 22.1-31.2c5.9-7.2 15.7-9.6 24.5-6.8l55.7 17.7c13.4-10.3 28.2-18.9 44-25.4l12.5-57.1c2-9.1 9-16.3 18.2-17.8C227.3 1.2 241.5 0 256 0s28.7 1.2 42.5 3.5c9.2 1.5 16.2 8.7 18.2 17.8l12.5 57.1c15.8 6.5 30.6 15.1 44 25.4l55.7-17.7c8.8-2.8 18.6-.3 24.5 6.8c8.1 9.8 15.5 20.2 22.1 31.2l4.7 8.1c6.1 11 11.4 22.4 15.8 34.3zM256 336a80 80 0 1 0 0-160 80 80 0 1 0 0 160z"],
         "repeat": ["0 0 512 512","M0 224c0 17.7 14.3 32 32 32s32-14.3 32-32c0-53 43-96 96-96l160 0 0 32c0 12.9 7.8 24.6 19.8 29.6s25.7 2.2 34.9-6.9l64-64c12.5-12.5 12.5-32.8 0-45.3l-64-64c-9.2-9.2-22.9-11.9-34.9-6.9S320 19.1 320 32l0 32L160 64C71.6 64 0 135.6 0 224zm512 64c0-17.7-14.3-32-32-32s-32 14.3-32 32c0 53-43 96-96 96l-160 0 0-32c0-12.9-7.8-24.6-19.8-29.6s-25.7-2.2-34.9 6.9l-64 64c-12.5 12.5-12.5 32.8 0 45.3l64 64c9.2 9.2 22.9 11.9 34.9 6.9s19.8-16.6 19.8-29.6l0-32 160 0c88.4 0 160-71.6 160-160z"],
         "arrow-right-from-bracket": ["0 0 512 512","M502.6 278.6c12.5-12.5 12.5-32.8 0-45.3l-128-128c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L402.7 224 192 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l210.7 0-73.4 73.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0l128-128zM160 96c17.7 0 32-14.3 32-32s-14.3-32-32-32L96 32C43 32 0 75 0 128L0 384c0 53 43 96 96 96l64 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-64 0c-17.7 0-32-14.3-32-32l0-256c0-17.7 14.3-32 32-32l64 0z"],
         "rotate-left": ["0 0 512 512","M48.5 224L40 224c-13.3 0-24-10.7-24-24L16 72c0-9.7 5.8-18.5 14.8-22.2s19.3-1.7 26.2 5.2L98.6 96.6c87.6-86.5 228.7-86.2 315.8 1c87.5 87.5 87.5 229.3 0 316.8s-229.3 87.5-316.8 0c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0c62.5 62.5 163.8 62.5 226.3 0s62.5-163.8 0-226.3c-62.2-62.2-162.7-62.5-225.3-1L185 183c6.9 6.9 8.9 17.2 5.2 26.2s-12.5 14.8-22.2 14.8L48.5 224z"],
@@ -1562,15 +1563,15 @@
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         var faders = [ctx.createGain(), ctx.createGain()];
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.18-r2</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.18-r3</b>' +
             '<button class="mx-sync-mode" aria-label="Beat Sync" aria-pressed="false" title="Cycle Tempo / Beat / Bar Sync">Tempo</button>' +
             '<select class="mx-sync-master" aria-label="Beat Sync master deck"><option value="auto">Auto</option>' +
             '<option value="A">M A</option><option value="B">M B</option></select>' +
             '<span class="mx-phase" role="meter" aria-label="Follower phase in beats" aria-valuemin="-0.5" aria-valuemax="0.5" hidden></span>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option><option value="sync">Sync</option></select>' +
-            '<button class="mx-mixer" title="Switch to Mixer">Mixer</button>' +
-            iconButton('mx-mode', 'compact-disc', 'Switch to Mix', 'Mix') +
+            iconButton('mx-mixer', 'sliders', 'Switch to Mixer', 'Mixer') +
+            iconButton('mx-mode', 'record-vinyl', 'Switch to Mix', 'Mix') +
             iconButton('mx-exit', 'xmark', 'Exit DJ', 'Exit DJ') + '</header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
             '<div class="mx-cross"><span>A</span><span>B</span></div>' +
@@ -2771,14 +2772,14 @@
             active = enabled;
             mixing = active && !!mixerView;
             stage.classList.toggle('mx-console', mixing);
-            mixerButton.textContent = mixing ? 'Mix' : 'Mixer';
-            mixerButton.title = mixing ? 'Switch to Mix' : 'Switch to Mixer';
+            iconState(mixerButton, mixing ? 'record-vinyl' : 'sliders', mixing ? 'Switch to Mix' : 'Switch to Mixer',
+                mixing ? 'Mix' : 'Mixer');
             clockLoop.stop();
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
             panel.hidden = !active || mixing;
             zoom.hidden = !active;
-            iconState(mode, active ? 'sliders' : 'compact-disc', active ? 'Switch to Controls' : 'Switch to Mix',
+            iconState(mode, active ? 'gear' : 'record-vinyl', active ? 'Switch to Controls' : 'Switch to Mix',
                 active ? 'Controls' : 'Mix');
             crossSlot(active); meterSlot(active);
             monitorSlot(active);

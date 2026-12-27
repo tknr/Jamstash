@@ -5,8 +5,8 @@
 
 ## 実機確認済みベース
 
-- DJ Mode **0.2.18-r1**（Jamstash 本体 4.7.4 とは別管理）
-- 0.2.18-r1 はユーザーが実機で動作確認済み。
+- DJ Mode **0.2.18-r2**（Jamstash 本体 4.7.4 とは別管理）
+- 0.2.18-r1 と r2 はユーザーが実機で動作確認済み。
 - 0.2.17 は Firefox、iOS Safari でユーザーが実機確認し、master へのマージと README の更新が完了。
 
 ## 確認済みの開発内容
@@ -155,6 +155,13 @@ Key Lock OFF。120 BPM で 60.5 秒間の音声グラフを測定したリリー
 - Chromium で縦横のタッチ操作、片側の消音、EQ 維持、100 回の連続切替を確認。WebKit と Chromium で音声エンジン回帰に合格。
 - Node・Grunt・3 ブラウザーの操作、同期、PWA 各試験に合格。一括実行は WebKit の Service Worker 有効化後に停止したため、同一ビルドで WebKit PWA を再実行し、以降の Chromium 試験を個別に完了。
 - 実機で連続切替の異音、操作性、画面回転後の保持を要確認。
+
+## DJ Mode 0.2.18-r3
+
+- `feature/dj-mode-0.2.18-r3` は 0.2.18-r2 を基準とする。
+- 移動先に応じて Mix は record-vinyl、Mixer は sliders、Controls は gear を表示。既存の Font Awesome Free 6.7.2 のインライン SVG 方式を使用。
+- Firefox 162.0.1、WebKit 27.2、Chromium 159 のアイコンと画面切替、PWA、音声エンジン回帰（WebKit・Chromium）に合格。
+- 実機では縦横での画面切替と KILL 有効時の赤い線を確認する。
 
 ## 将来ロードマップ（案・未実装）
 

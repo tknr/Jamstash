@@ -105,13 +105,15 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.18-r2' in page.locator('#jam-dj header b').text_content()
-    assert_icon(page.locator('.mx-mode'), 'sliders')
+    assert '0.2.18-r3' in page.locator('#jam-dj header b').text_content()
+    assert_icon(page.locator('.mx-mode'), 'gear')
+    assert_icon(page.locator('.mx-mixer'), 'sliders')
     assert_icon(page.locator('.mx-exit'), 'xmark')
     assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Controls'
     assert all(page.locator(f'.mx-tools-{side} .lock').is_disabled() for side in ['a','b'])
     page.locator('.mx-mode').click()
-    assert_icon(page.locator('.mx-mode'), 'compact-disc')
+    assert_icon(page.locator('.mx-mode'), 'record-vinyl')
+    assert_icon(page.locator('.mx-mixer'), 'sliders')
     assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Mix'
 
 
@@ -506,7 +508,7 @@ def test(page, url, tracks, source, touch, screenshot):
                 button=page.locator(f'.mx-{side} {selector}')
                 assert_icon(button,name)
                 assert button.get_attribute('aria-label') and button.get_attribute('title')
-        assert page.locator('#jam-dj').evaluate("""d=>[...d.querySelectorAll('.mx-sync-mode,.mx-sync-master,.mx-phase,.mx-zoom,.mx-panel,.mx-stage .sync,.mx-mode,.mx-exit,.mx-load .load,.mx-play .play,.mx-bend button')].every(n=>{
+        assert page.locator('#jam-dj').evaluate("""d=>[...d.querySelectorAll('.mx-sync-mode,.mx-sync-master,.mx-phase,.mx-zoom,.mx-panel,.mx-stage .sync,.mx-mixer,.mx-mode,.mx-exit,.mx-load .load,.mx-play .play,.mx-bend button')].every(n=>{
             const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
             return r.width>0&&r.height>0&&hit&&(n===hit||n.contains(hit));
         })"""),(width,height)
@@ -548,6 +550,9 @@ def test(page, url, tracks, source, touch, screenshot):
                 page.screenshot(path=str(screenshot / f'{width}x{height}-{panel_value}.png'))
         page.locator('.mx-panel').select_option('jump')
         press(mixer)
+        assert_icon(mixer, 'record-vinyl')
+        assert mixer.get_attribute('aria-label')=='Switch to Mix'
+        assert_icon(page.locator('.mx-mode'), 'gear')
         assert page.locator('.mx-console .dj-knob:visible').count()==10
         assert page.locator('.mx-console .dj-vu:visible').count()==3
         assert page.locator(".dj-kills button").evaluate_all("(bs)=>bs.length===6 && bs.every(b=>b.offsetHeight>=30)")
@@ -562,6 +567,8 @@ def test(page, url, tracks, source, touch, screenshot):
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}-mixer.png'))
         press(mixer)
+        assert_icon(mixer, 'sliders')
+        assert mixer.get_attribute('aria-label')=='Switch to Mixer'
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
     page.set_viewport_size(original)
