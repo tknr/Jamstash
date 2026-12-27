@@ -5,11 +5,8 @@
 
 ## 実機確認済みベース
 
-- DJ Mode: **0.2.15-r1**（Jamstash 本体の package.json バージョン 4.7.4 とは別管理）
-- GitHub ブランチ: `feature/dj-mode-0.2.15-r1`
-- 確認時の HEAD: [ce66171ec778348964d28ef12f1df6800b9d829d](https://github.com/tknr/Jamstash/commit/ce66171ec778348964d28ef12f1df6800b9d829d)
-- ユーザーによる 0.2.15-r1 の実機確認と push が完了。以下のテスト結果は添付ログと既存検証に基づく。
-- 0.2.16 は同版を取り込んだ master の c15090f を基点とする。実機確認は別途必要。
+- DJ Mode **0.2.16**（Jamstash 本体 4.7.4 とは別管理）
+- ユーザーによる実機確認と `feature/dj-mode-0.2.16` への push が完了。
 
 ## 確認済みの開発内容
 
@@ -53,7 +50,7 @@ Yarn の既存 peer dependency 警告は残るが、直近ビルドは成功し�
 
 ## 未解決事項・現行仕様の制限
 
-- Beat Sync は一度だけ補正する。小節頭の一致、継続位相補正、Master Pitch 追従は未実装。
+- 0.2.17 の SYNC は単発、LOCK は継続同期。80 ms 超の位相差は手動再同期が必要。
 - Beat Grid は一定テンポを基本とする。倍/半 BPM や長いイントロ、テンポ変動などは
   解析結果によって手動補正が必要。
 - PCM は両 Deck 合計 192 MiB の容量上限。Eco (24 kHz) と HQ (44.1 kHz) を維持する。
@@ -89,13 +86,40 @@ Key Lock OFF。120 BPM で 60.5 秒間の音声グラフを測定したリリー
 
 小数第 3 位までの測定値で、実音源や出力機器での保証値ではない。
 別途、Key Lock・Quantize・Loop 併用、Master 切替、保存値の維持も確認した。
-Ubuntu 実環境、Edge 本体、iPhone SE3 Safari、物理出力の同期精度は未確認。
+0.2.16 はその後ユーザーが実機確認済み。物理出力の同期精度の測定値は未報告。
+
+## DJ Mode 0.2.17
+
+開発ブランチ `feature/dj-mode-0.2.17`。[操作・検証手順](DJ-0.2.17.ja.md)。
+
+- Tempo / Beat / Bar、Master 交代時の追従、LOCK、再生予約、Mix の Sync パネルを追加。
+- 既存の SET 1 に 3 / 4 拍の選択を追加。Grid の保存形式、解析、PWA 保存範囲は維持。
+- iPhone SE3 Safari での実機確認は未実施。
+
+### 0.2.17 自動検証（2026-12-26）
+
+合成クリック、PCM Eco、Key Lock OFF の音声グラフ測定。数値は絶対値の最大、単位 ms。
+予約開始は両 Deck のクリックと予約時刻との差を測定した。
+
+| Playwright | 120 BPM 60.5 秒の拍ずれ | 1 小節予約の開始誤差 |
+| --- | ---: | ---: |
+| Firefox 162.0.1 | 5.805 | 0.023 |
+| WebKit 27.2 | 0.000 | 0.023 |
+| Chromium 159.0.8154.6（Edge 代替） | 0.023 | 0.000 |
+
+- Firefox は予備試験で最大 44.195 ms。仮想 PulseAudio の PULSE_LATENCY_MSEC=30 で再試験し基準内。
+  実機の物理出力や異なる負荷での精度は保証しない。
+- Chromium で別途 4 拍 Loop × 両 Deck、Beat LOCK の 10 分連続測定。1,202 拍、最大差 0.023 ms。
+- 3 ブラウザで予約取消と Master 切替各 100 回、Tempo / Bar LOCK、CUE、Hot Cue、Bend、
+  Key Lock、Beat Jump、5 画面サイズの Mix、PWA の検証に合格。
+- 音声エンジン回帰は WebKit と Chromium で合格。WebKit の初回は時計復旧回数で失敗し、
+  Firefox 用の仮想出力を外して再実行。準備済み PCM Key Lock の入力からグラフ出力までは
+  WebKit 29.0 ms、Chromium 30.5 ms。
 
 ## 将来ロードマップ（案・未実装）
 
 | バージョン候補 | テーマ |
 | --- | --- |
-| 0.2.17 | Advanced Sync（Tempo Follow、Bar Sync、Quantized Start） |
 | 0.2.18 | Mixer & EQ（3 Band EQ、Filter、VU Meter、Gain） |
 | 0.2.19 | FX Engine |
 | 0.2.20 | DJ Library（一括解析、BPM検索、Saved Loop） |

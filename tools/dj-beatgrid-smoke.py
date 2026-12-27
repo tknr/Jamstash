@@ -105,7 +105,7 @@ def open_dj(page, tracks, source):
     else:
         page.locator('#open').click()
     page.locator('#jam-dj.mx-open').wait_for()
-    assert '0.2.16' in page.locator('#jam-dj header b').text_content()
+    assert '0.2.17' in page.locator('#jam-dj header b').text_content()
     assert_icon(page.locator('.mx-mode'), 'sliders')
     assert_icon(page.locator('.mx-exit'), 'xmark')
     assert page.locator('.mx-mode').get_attribute('aria-label') == 'Switch to Controls'
@@ -474,6 +474,7 @@ def test(page, url, tracks, source, touch, screenshot):
         for panel_value,selector,count in [
             ('jump','.dj-jump-tools button,.dj-jump-size',3),
             ('hot','.dj-hot-tools .pad',4),
+            ('sync','.dj-follow,.dj-start',2),
             ('loop','.dj-loop-tools button,.dj-loop-size',4),
             ('loop-edit','.dj-loop-edit button',4)
         ]:
@@ -503,7 +504,7 @@ def test(page, url, tracks, source, touch, screenshot):
         if screenshot:
             page.screenshot(path=str(screenshot / f'{width}x{height}.png'))
     page.set_viewport_size(original)
-    print('Both Mix decks: 4 panels, hit targets and non-overlapping waveforms at 5 viewport sizes PASS',flush=True)
+    print('Both Mix decks: 5 panels, hit targets and non-overlapping waveforms at 5 viewport sizes PASS',flush=True)
     # Playback and drag/tap seeking still advance the same source-time clock.
     play=page.locator('.mx-A .play')
     play.tap() if touch else play.click()

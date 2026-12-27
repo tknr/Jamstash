@@ -1,4 +1,4 @@
-/* DJ 0.2.16 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.17 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -269,6 +269,7 @@
             iconButton('dj-scan', 'arrows-rotate', 'Scan', 'Scan') + '</div>' +
             '<div class="dj-grid-tools" role="group" aria-label="Beat Grid editing">' +
             '<button class="grid-toggle" aria-pressed="true">GRID ON</button>' +
+            '<select class="grid-meter" aria-label="Beats per bar for SET 1"><option>4</option><option>3</option></select>' +
             '<button class="grid-set" title="Set current position as confirmed bar beat 1">SET 1</button>' +
             '<button class="grid-left" title="Move grid 10 ms earlier">◀ 10ms</button>' +
             '<button class="grid-right" title="Move grid 10 ms later">10ms ▶</button>' +
@@ -278,6 +279,11 @@
             '<output class="grid-info" aria-live="polite">No grid</output></div>' +
             '<div class="dj-beat-tools" role="group" aria-label="Deck ' + side + ' beat tools">' +
             '<button class="dj-quantize" aria-label="Deck ' + side + ' Quantize" aria-pressed="false" title="Snap cue positions and beat jumps">Q</button>' +
+            '<div class="dj-sync-tools"><button class="dj-follow" aria-pressed="false" title="Lock to master">LOCK</button>' +
+            '<select class="dj-start" aria-label="Deck ' + side + ' quantized start" title="Quantized start">' +
+            '<option value="off">OFF</option><option value="0">Beat</option><option value="1">1 bar</option>' +
+            '<option value="2">2 bars</option><option value="4">4 bars</option></select>' +
+            '<output class="dj-follow-state" aria-live="polite">–</output></div>' +
             '<div class="dj-jump-tools">' + iconButton('dj-jump-back', 'chevron-left', 'Deck ' + side + ' jump backward', '') +
             '<select class="dj-jump-size" aria-label="Deck ' + side + ' beat jump size">' +
             '<option value="1">1</option><option value="2">2</option><option value="4" selected>4</option>' +
@@ -709,7 +715,7 @@
         };
         function pcmTime(at) {
             var now = at == null ? ctx.currentTime : at;
-            var position = offset + (source ? (now - anchor) * speed : 0);
+            var position = offset + (source ? Math.max(0, now - anchor) * speed : 0);
             return buffer ? Math.min(buffer.duration, Math.max(0, source ? loopTime(position) : position)) : 0;
         }
         function detach(soft) {
@@ -818,7 +824,7 @@
             catch (_) { return false; }
             finally { preparing = false; }
         };
-        function launch(soft, requestAt, syncAt) {
+        function launch(soft, requestAt, syncAt, when) {
             if (!buffer || offset >= buffer.duration) { return; }
             var locked = useLock && api.lockSupported;
             if (standby && !!standby.processor !== !!locked) { clearStandby(); }
@@ -826,7 +832,7 @@
             standby = null;
             var node = voice.node;
             processor = voice.processor; envelope = voice.envelope;
-            anchor = ctx.currentTime;
+            anchor = Math.max(ctx.currentTime, when || 0);
             // Account for voice preparation time on the same clock used
             // to snapshot both decks. Never start a voice past the end.
             if (syncAt != null) {
@@ -860,7 +866,7 @@
             if (requestAt != null) { measureStart(requestAt, warm, !!processor, !processor || voice.initialized, node, anchor); }
             timer = setInterval(function () { emit('timeupdate'); }, 200);
         }
-        api.play = function (requestAt, cueAt) {
+        api.play = function (requestAt, cueAt, when) {
             if (loading || problem) { return Promise.reject(Error('Audio not ready')); }
             if (mode !== 'pcm') { return native.play(); }
             if (!buffer) { return Promise.reject(Error('PCM not ready')); }
@@ -873,7 +879,7 @@
             }
             if (loopRange && (offset < loopRange.start || offset >= loopRange.end)) { offset = loopRange.start; ended = false; }
             if (ended || offset >= buffer.duration) { offset = 0; ended = false; }
-            try { launch(false, requestAt == null ? inputTime() : requestAt); emit('play'); emit('playing'); return Promise.resolve(); }
+            try { launch(false, when ? null : (requestAt == null ? inputTime() : requestAt), null, when); emit('play'); emit('playing'); return Promise.resolve(); }
             catch (err) { return Promise.reject(err); }
         };
         api.pause = function () {
@@ -891,7 +897,7 @@
                 if (Math.abs(speed - value) < 1e-7) { return; }
                 // Re-anchor before changing the AudioParam. No stop, start, seek,
                 // HTMLMediaElement rate change or pitch-correction reconfiguration.
-                var now = ctx.currentTime, position = pcmTime(now);
+                var now = source ? Math.max(anchor, ctx.currentTime) : ctx.currentTime, position = pcmTime(now);
                 if (source) { source.playbackRate.setValueAtTime(value, now); }
                 if (processor) { processor.parameters.get('speed').setValueAtTime(value, now); }
                 offset = position; anchor = now; speed = value; rateWrites++;
@@ -1346,13 +1352,13 @@
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.16</b>' +
-            '<button class="mx-sync-mode" aria-label="Beat Sync" aria-pressed="false" title="Toggle Tempo / Beat Sync">Tempo</button>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.17</b>' +
+            '<button class="mx-sync-mode" aria-label="Beat Sync" aria-pressed="false" title="Cycle Tempo / Beat / Bar Sync">Tempo</button>' +
             '<select class="mx-sync-master" aria-label="Beat Sync master deck"><option value="auto">Auto</option>' +
             '<option value="A">M A</option><option value="B">M B</option></select>' +
             '<span class="mx-phase" role="meter" aria-label="Follower phase in beats" aria-valuemin="-0.5" aria-valuemax="0.5" hidden></span>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
-            '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option></select>' +
+            '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option><option value="sync">Sync</option></select>' +
             iconButton('mx-mode', 'compact-disc', 'Switch to Mix', 'Mix') +
             iconButton('mx-exit', 'xmark', 'Exit DJ', 'Exit DJ') + '</header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -1380,7 +1386,25 @@
         panel.onchange = function () { stage.dataset.panel = panel.value; };
         var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
         var syncMode = dialog.querySelector('.mx-sync-mode'), masterSelect = dialog.querySelector('.mx-sync-master');
-        var meter = dialog.querySelector('.mx-phase'), beatMode = false, autoMaster = -1;
+        var meter = dialog.querySelector('.mx-phase'), beatMode = false, barMode = false, autoMaster = -1, followerIndex = -1;
+        function unlock() {
+            var old = followerIndex;
+            followerIndex = -1;
+            if (old >= 0) { decks[old].releaseLock(); }
+        }
+        function cancelStarts() {
+            decks.forEach(function (d) { d.cancelStart(); });
+        }
+        function follow() {
+            if (followerIndex < 0 || closed) { return; }
+            var m = masterIndex();
+            if (m < 0 || !decks[m].running() || !decks[1-m].running()) { unlock(); return; }
+            if (m === followerIndex) {
+                unlock();
+                followerIndex = 1-m;
+            }
+            decks[followerIndex].follow(decks[m], ctx.currentTime);
+        }
         function masterIndex() {
             if (autoMaster < 0 || !decks[autoMaster].running()) {
                 autoMaster = decks[0].running() ? 0 : decks[1].running() ? 1 : -1;
@@ -1395,7 +1419,7 @@
             if (!beatMode) { return; }
             var at = ctx.currentTime;
             var a = m < 0 ? null : decks[m].snapshot(at), b = m < 0 ? null : decks[1 - m].snapshot(at);
-            var diff = a && b && window.JamstashBeatGrid.phase(a, b);
+            var diff = a && b && window.JamstashBeatGrid.phase(a, b, barMode);
             var ms = diff ? Math.round(diff.ms) : 0;
             var value = diff ? 'BA'[m] + ' ' + (ms > 0 ? '+' : '') + ms + 'ms' : '—';
             if (meter.textContent === value && meter.dataset.master === side) { return; }
@@ -1405,17 +1429,23 @@
             meter.setAttribute('aria-valuetext', meter.title);
             meter.setAttribute('aria-valuenow', diff ? diff.beats.toFixed(4) : '0');
             meter.setAttribute('aria-disabled', String(!diff));
-            meter.style.setProperty('--phase', ((diff ? diff.beats : 0) + 0.5) * 100 + '%');
+            var unit = barMode && a ? a.grid.beatsPerBar : 1;
+            meter.setAttribute('aria-valuemin', -unit / 2);
+            meter.setAttribute('aria-valuemax', unit / 2);
+            meter.style.setProperty('--phase', ((diff ? diff.beats / unit : 0) + 0.5) * 100 + '%');
         }
         syncMode.onclick = function () {
-            beatMode = !beatMode;
+            unlock(); cancelStarts();
+            var nextBar = beatMode && !barMode;
+            beatMode = !barMode;
+            barMode = nextBar;
+            meter.dataset.master = '';
             syncMode.setAttribute('aria-pressed', String(beatMode));
-            syncMode.textContent = beatMode ? 'Beat' : 'Tempo';
-            masterSelect.hidden = meter.hidden = !beatMode;
+            syncMode.textContent = barMode ? 'Bar' : beatMode ? 'Beat' : 'Tempo';
+            meter.hidden = !beatMode;
             syncDisplay();
         };
-        masterSelect.hidden = true;
-        masterSelect.onchange = syncDisplay;
+        masterSelect.onchange = function () { cancelStarts(); follow(); syncDisplay(); };
         var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
         var smooth = dialog.querySelector('.mx-smooth');
@@ -1508,6 +1538,8 @@
             var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
             var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
+            var followButton = get('dj-follow'), startMode = get('dj-start'), stateText = get('dj-follow-state');
+            var queued = null, exactRate = null;
             var field = el.querySelector('fieldset');
             var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
             var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth, clockGuard);
@@ -1535,7 +1567,7 @@
             transfers.push(slot(get('dj-level-label'), tools));
             function disable(disabled) {
                 field.disabled = disabled;
-                ['play','hold','set','sync','pitch','minus','plus'].forEach(function (name) {
+                ['play','hold','set','sync','dj-follow','dj-start','pitch','minus','plus'].forEach(function (name) {
                     get(name).disabled = disabled;
                 });
                 Array.prototype.forEach.call(pads, function (pad) { pad.disabled = disabled; });
@@ -1544,7 +1576,7 @@
                     ['dj-quantize','dj-jump-back','dj-jump-size','dj-jump-forward','dj-loop-size','dj-loop-auto','dj-loop-in','dj-loop-out','dj-loop-exit','dj-loop-re','dj-loop-half','dj-loop-double'].forEach(function (name) { get(name).disabled = true; });
                 }
                 // Key Lock moves out of the fieldset in Mix; preserve its disabled state.
-                lock.disabled = disabled || !audio.lockSupported || (audio.mode === 'pcm' && running());
+                lock.disabled = disabled || !audio.lockSupported || (audio.mode === 'pcm' && (running() || !!queued));
             }
             disable(true);
             var tracks = player.queue.slice();
@@ -1559,7 +1591,7 @@
             var nativeLock = true, pcmLock = false, engineSelect = get('dj-engine');
             function engineStatus() {
                 var pcm = audio.mode === 'pcm';
-                lock.disabled = field.disabled || !audio.lockSupported || (pcm && running());
+                lock.disabled = field.disabled || !audio.lockSupported || (pcm && (running() || !!queued));
                 lock.title = pcm && running() ? 'Pause to change Key lock' :
                     (!audio.lockSupported ? 'Key lock unavailable' : '');
                 lock.checked = audio.lockSupported && (pcm ? pcmLock : nativeLock);
@@ -1658,7 +1690,7 @@
                 probe.sample(performance.now(), audio.progressTime, !document.hidden && wanted &&
                     running() && !audio.seeking);
             }
-            function running() { return !audio.paused && !audio.ended; }
+            function running() { return !queued && !audio.paused && !audio.ended; }
             function report() {
                 if (!stats.checked) { return; }
                 var ahead = 0, ranges = audio.buffered, now = audio.currentTime;
@@ -1748,7 +1780,7 @@
                 use.hidden = !estimate || Number(bpm.value) === estimate;
             }
             var gridApi = window.JamstashBeatGrid;
-            var gridToggle = get('grid-toggle'), gridSet = get('grid-set');
+            var meterGrid, gridToggle = get('grid-toggle'), gridSet = get('grid-set');
             var gridInfo = get('grid-info');
             var quantize = false, quantizeButton = get('dj-quantize'), jumpSize = get('dj-jump-size');
             function beatToolsState() {
@@ -1807,6 +1839,7 @@
                 if (active) { painter(marks, span, true, seekTarget); }
             }
             function exitLoop() {
+                cancelStarts();
                 if (loopActive) { audio.setLoop(null); loopActive = false; redrawLoop(); }
             }
             function resetLoop() {
@@ -1814,6 +1847,7 @@
                 loopRange = loopIn = null; loopActive = false; redrawLoop();
             }
             function applyLoop(range, enable) {
+                cancelStarts();
                 if (!range || range.end - range.start < minimumLoop() - 1e-9) {
                     status.textContent = audio.mode === 'pcm' ? 'Loop too short or outside track.' : 'Native loop needs at least 1 s (use PCM for shorter loops).'; return false;
                 }
@@ -1902,6 +1936,10 @@
                 gridToggle.textContent = shown ? 'GRID ON' : 'GRID OFF';
                 gridToggle.setAttribute('aria-pressed', String(shown));
                 gridToggle.disabled = !g;
+                if (g && meterGrid !== marks.grid) {
+                    get('grid-meter').value = String(g.beatsPerBar);
+                    meterGrid = marks.grid;
+                }
                 ['grid-left', 'grid-right', 'grid-slower', 'grid-faster'].forEach(function (name) {
                     get(name).disabled = !g;
                 });
@@ -1914,6 +1952,7 @@
                         ' · deck ' + Number(bpm.value).toFixed(2) : '') : 'No grid';
             }
             function gridEdit(next) {
+                cancelStarts();
                 if (!marks || !next) { return; }
                 cancelBeatJump();
                 marks.grid = next;
@@ -1928,7 +1967,7 @@
                 var bpmNow = Number(bpm.value), state = seekState();
                 if (!state || !(bpmNow > 0)) { return; }
                 var next = gridApi.normalize({version: 1, bpm: bpmNow, anchorSec: state.time,
-                    beatsPerBar: 4, manual: true, confidence: 1});
+                    beatsPerBar: Number(get('grid-meter').value), manual: true, confidence: 1});
                 if (!next || !bpm.validity.valid) { return; }
                 marks.bpm = bpmNow;
                 edited = true;
@@ -2037,7 +2076,7 @@
             get('dj-double').onclick = function () { correctBpm(2); };
             function tempo() { return Number(bpm.value) * audio.playbackRate; }
             function setAudioRate(prepare) {
-                audio.setRate(1 + (Number(pitch.value) + bend) / 100, lock.checked);
+                audio.setRate((exactRate == null ? 1 + Number(pitch.value) / 100 : exactRate) + bend / 100, lock.checked);
                 if (!closed && prepare && audio.paused) { audio.prepare(); }
             }
             function rate() {
@@ -2067,7 +2106,7 @@
                 beatToolsState();
                 get('load').disabled = !list.length || running();
                 updateTime();
-                var label = preview || audio.paused ? 'Play' : 'Pause';
+                var label = queued ? 'Cancel start' : preview || audio.paused ? 'Play' : 'Pause';
                 iconState(play, label === 'Play' ? 'play' : 'pause', label + (index ? ' B' : ' A'), label);
             }
             function drawMarks() {
@@ -2090,11 +2129,51 @@
                 });
                 drawMarks();
             }
-            function stop() { cancelSeek(); ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
+            function stop() { cancelStart(); cancelSeek(); ++attempt; wanted = false; probe.interrupt(); preview = false; audio.pause(); render(); }
+            function finishQueue() {
+                if (!queued) { return; }
+                clearTimeout(queued.timer);
+                queued = null;
+                play.classList.remove('dj-queued');
+                stateText.textContent = '–';
+            }
+            function cancelStart() {
+                if (!queued) { return; }
+                finishQueue();
+                ++attempt; wanted = preview = false;
+                audio.pause(); render();
+            }
+            function checkStart() {
+                if (!queued || closed) { return; }
+                var left = queued.at - ctx.currentTime;
+                if (left > 0) {
+                    queued.timer = setTimeout(checkStart, Math.max(1, left * 1000));
+                    return;
+                }
+                var nativeStart = audio.mode !== 'pcm';
+                finishQueue();
+                if (nativeStart) { audio.play().catch(function () { stop(); status.textContent = 'Playback failed.'; }); }
+                render(); clockLoop.wake(); syncDisplay();
+            }
+            startMode.onchange = cancelStart;
             function start(requestAt, cueAt) {
+                cancelStart();
+                if (cueAt != null) { maybeExitLoop(cueAt); }
+                if (audio.paused && startMode.value !== 'off') {
+                    var m = masterIndex();
+                    if (m >= 0 && m !== index && decks[m].running()) {
+                        var now = ctx.currentTime, ref = decks[m].snapshot(now);
+                        var delay = ref && !ref.busy ? gridApi.startDelay(ref, Number(startMode.value)) : null;
+                        if (delay == null) { preview = false; status.textContent = 'No master boundary available.'; return; }
+                        queued = {at: now + delay};
+                        play.classList.add('dj-queued');
+                        stateText.textContent = 'WAIT';
+                        checkStart();
+                        if (audio.mode !== 'pcm') { render(); return; }
+                    }
+                }
                 requestAt = typeof requestAt === 'number' ? requestAt : inputTime();
                 cancelSeek();
-                if (cueAt != null) { maybeExitLoop(cueAt); }
                 var request = ++attempt;
                 wanted = true; probe.interrupt();
                 function fail() {
@@ -2109,11 +2188,12 @@
                         if (audio.paused) { setAudioRate(false); }
                         // Schedule on the gesture, but gate visual prediction on real clock movement.
                         clockGuard.start(performance.now());
-                        audio.play(requestAt, cueAt).catch(fail);
+                        audio.play(requestAt, cueAt, queued && queued.at).catch(fail);
                     } else { Promise.all([ctx.resume(), audio.play()]).catch(fail); }
                 } catch (_) { fail(); }
             }
             function jump(t, gentle, syncAt) {
+                cancelStarts();
                 try {
                     cancelSeek();
                     if (!seekState() || !isFinite(t)) { throw new Error(); }
@@ -2143,6 +2223,7 @@
                     status.textContent = 'HTTPS stream required.'; return;
                 }
                 cancelSeek();
+                cancelStarts(); unlock();
                 var token = ++serial;
                 resetLoop();
                 abortScan();
@@ -2194,7 +2275,7 @@
             };
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
-                cancelSeek(); resetLoop(); disable(true); syncSeekAccess(0);
+                cancelStarts(); unlock(); cancelSeek(); resetLoop(); disable(true); syncSeekAccess(0);
                 status.textContent = audio.problem || 'Stream error. Check format, login and CORS.';
             };
             audio.ontimeupdate = updateTime;
@@ -2202,7 +2283,7 @@
                 if (closed) { return; }
                 if (!audio.paused && !audio.ended) { return; }
                 if (wanted && !audio.ended && audio.paused) { unexpected++; }
-                cancelSeek(); wanted = false; probe.interrupt(); syncDisplay();
+                cancelStarts(); unlock(); cancelSeek(); wanted = false; probe.interrupt(); syncDisplay();
                 painter.waiting = waiting = false;
                 if (!pcmActive()) { clockGuard.reset(); }
                 render(); rate(); lockStatus(); resumeScans();
@@ -2243,11 +2324,13 @@
             releases.push(fastPress(play, function () {
                 return active && audio.mode === 'pcm' && ctx.state === 'running';
             }, function (stamp) {
-                if (preview) { preview = false; render(); }
+                if (queued) { cancelStart(); }
+                else if (preview) { preview = false; render(); }
                 else if (audio.paused) { start(stamp); } else { stop(); }
             }, function () { if (!closed && wanted && running()) { clockGuard.warmUp(); } }));
             get('set').onclick = function () { cancelSeek(); if (!seekState()) { return; } marks.cue = cuePosition(audio.currentTime); save(); };
             releases.push(hold(get('hold'), function (stamp) {
+                cancelStart();
                 var paused = audio.paused;
                 if (paused && audio.mode === 'pcm' && seekState() && isFinite(marks.cue)) {
                     preview = true; start(stamp, marks.cue);
@@ -2260,7 +2343,7 @@
             Array.prototype.forEach.call(pads, function (pad, i) {
                 pad.onclick = function (event) {
                     var stamp = inputTime(event);
-                    cancelSeek(); if (!seekState()) { return; }
+                    cancelStart(); cancelSeek(); if (!seekState()) { return; }
                     if (clearing) { marks.hot[i] = null; clearing = false; save(); }
                     else if (marks.hot[i] == null) { marks.hot[i] = cuePosition(audio.currentTime); save(); }
                     else if (audio.mode === 'pcm' && audio.paused && isFinite(marks.hot[i])) {
@@ -2302,7 +2385,10 @@
                 var ref = m < 0 ? null : decks[m].snapshot(at), follower = snapshot(at);
                 if (!ref || !follower) { status.textContent = 'Play both decks with Beat Grids.'; return; }
                 if (ref.busy || follower.busy) { status.textContent = 'Finish Bend or seek first.'; return; }
-                var plan = gridApi.syncPlan(ref, follower);
+                if (barMode && ref.grid.beatsPerBar !== follower.grid.beatsPerBar) {
+                    status.textContent = 'Bar meters differ.'; return;
+                }
+                var plan = gridApi.syncPlan(ref, follower, barMode);
                 if (!plan) { status.textContent = 'No matching beat in range.'; return; }
                 if (Math.abs(plan.pitch) > Number(pitch.max) + 0.00001) { status.textContent = 'Outside pitch range.'; return; }
                 var previous = pitch.value;
@@ -2311,13 +2397,59 @@
                 catch (_) { pitch.value = previous; status.textContent = 'Speed change unavailable'; return; }
                 status.textContent = '';
                 if (Math.abs(plan.time - follower.time) >= 0.001 && !jump(plan.time, true, at)) {
-                    pitch.value = previous;
+                    pitch.value = previous; rate(); return;
                 }
                 rate();
                 syncDisplay();
+                return true;
+            }
+            function releaseLock() {
+                followButton.setAttribute('aria-pressed', 'false');
+                stateText.textContent = '–';
+                exactRate = null;
+                rate();
+            }
+            function trackMaster(masterDeck, at) {
+                followButton.setAttribute('aria-pressed', 'true');
+                var ref = masterDeck.snapshot(at), mine = snapshot(at);
+                if (bend || masterDeck.bending() || (beatMode && (!ref || !mine || ref.busy || mine.busy))) {
+                    stateText.textContent = 'HOLD'; return;
+                }
+                var diff = beatMode && gridApi.phase(ref, mine, barMode);
+                var base = beatMode ? ref.grid.bpm * ref.rate / mine.grid.bpm : masterDeck.tempo() / Number(bpm.value);
+                var range = Number(pitch.max) / 100;
+                if ((beatMode && !diff) || !(base > 0) || Math.abs(base - 1) > range + 1e-7) {
+                    unlock(); status.textContent = 'Check BPM, meter or pitch range.'; return;
+                }
+                var delta = diff ? gridApi.correction(diff.ms) : 0;
+                var speed = Math.min(1 + range, Math.max(1 - range, base * (1 + delta)));
+                if (exactRate !== speed) {
+                    exactRate = speed;
+                    pitch.value = ((speed - 1) * 100).toFixed(2);
+                    rate();
+                }
+                var state = diff && Math.abs(diff.ms) > 80 ? 'SYNC!' : delta ? 'ADJ' : 'ON';
+                if (stateText.textContent !== state) { stateText.textContent = state; }
+            }
+            followButton.onclick = function () {
+                if (followerIndex === index) { unlock(); return; }
+                if (masterIndex() !== 1-index || !running() || !decks[1-index].running()) {
+                    status.textContent = 'Lock the playing follower.'; return;
+                }
+                status.textContent = '';
+                if (beatMode && !beatSync()) { return; }
+                followerIndex = index;
+                follow();
+            };
+            function manualRate() {
+                cancelStarts();
+                if (followerIndex === index) { unlock(); }
+                rate(); follow();
             }
             get('sync').onclick = function () {
-                if (beatMode) { beatSync(); return; }
+                if (queued) { cancelStart(); }
+                if (followerIndex === index) { exactRate = null; }
+                if (beatMode) { beatSync(); follow(); return; }
                 var other = decks[1 - index].tempo();
                 if (!(other > 0 && Number(bpm.value) > 0)) { status.textContent = 'Set BPM on both decks.'; return; }
                 var target = (other / Number(bpm.value) - 1) * 100;
@@ -2325,18 +2457,18 @@
                 status.textContent = '';
                 pitch.value = target.toFixed(2); rate();
             };
-            get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; rate(); };
-            pitch.oninput = rate;
+            get('span').onchange = function () { pitch.min = -this.value; pitch.max = this.value; manualRate(); };
+            pitch.oninput = manualRate;
             lock.onchange = function () {
                 if (lock.disabled) { return; }
                 if (audio.mode === 'pcm') { pcmLock = lock.checked; }
                 else { nativeLock = lock.checked; }
                 engineStatus(); rate();
             };
-            get('reset').onclick = function () { pitch.value = 0; rate(); };
+            get('reset').onclick = function () { pitch.value = 0; manualRate(); };
             var bends = [false, false];
             function bendTo(i, down) {
-                bends[i] = down;
+                cancelStarts(); bends[i] = down;
                 bend = (Number(bends[1]) - Number(bends[0])) * 2;
                 rate();
             }
@@ -2353,7 +2485,8 @@
                 render();
             }
             render(); rate();
-            return {snapshot: snapshot, layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
+            return {follow: trackMaster, releaseLock: releaseLock, cancelStart: cancelStart,
+                bending: function () { return bend !== 0; }, snapshot: snapshot, layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
                 engineStatus: engineStatus, preparePaused: function () { if (audio.paused) { rate(); } },
@@ -2390,7 +2523,7 @@
             if (closed || document.hidden) { return; }
             if (pcmActive()) { clockGuard.sample(performance.now()); }
             decks.forEach(function (d) { d.samplePlayback(); });
-            if (beatMode) { syncDisplay(); }
+            follow(); if (beatMode) { syncDisplay(); }
             if (++probeTick % 5 === 0) {
                 lockStatus();
                 if (stats.checked) { decks.forEach(function (d) { d.report(); }); }
@@ -2435,7 +2568,7 @@
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('blur', releaseAll);
         function cleanup() {
-            closed = true; support.close();
+            cancelStarts(); unlock(); closed = true; support.close();
             clearInterval(probeTimer); clockGuard.close();
             clockLoop.stop();
             if (observer) { observer.disconnect(); }

@@ -43,20 +43,23 @@
     }
     // Positive = follower ahead. Express the shortest difference in beats
     // and in real milliseconds at the master's current playback speed.
-    function phase(master, follower) {
+    function phase(master, follower, bar) {
         var a = normalized(master.grid), b = normalized(follower.grid);
         if (!a || !b || !finite(master.time) || !finite(follower.time) ||
             !finite(master.rate) || master.rate <= 0) { return null; }
         var beats = (follower.time - b.anchorSec) * b.bpm / 60 -
             (master.time - a.anchorSec) * a.bpm / 60;
-        beats -= Math.floor(beats + 0.5);
+        if (bar && a.beatsPerBar !== b.beatsPerBar) { return null; }
+        var unit = bar ? a.beatsPerBar : 1;
+        beats -= unit * Math.floor(beats / unit + 0.5);
         return {beats: beats, ms: beats * 60000 / (a.bpm * master.rate)};
     }
-    function syncPlan(master, follower) {
-        var diff = phase(master, follower);
+    function syncPlan(master, follower, bar) {
+        var diff = phase(master, follower, bar);
         if (!diff || !finite(follower.seconds) || follower.seconds <= 0) { return null; }
         var period = 60 / follower.grid.bpm;
         var target = follower.time - diff.beats * period;
+        if (bar) { period *= normalized(master.grid).beatsPerBar; }
         var bounds = follower.loop || {start: 0, end: follower.seconds};
         // OUT and the end of the track are exclusive. Try the adjacent
         // equivalent beat, never clamp to an off-phase boundary or exit a loop.
@@ -64,6 +67,21 @@
         else if (target >= bounds.end) { target -= period; }
         if (!(target >= bounds.start && target < bounds.end && target < follower.seconds)) { return null; }
         return {time: target, pitch: (master.grid.bpm * master.rate / follower.grid.bpm - 1) * 100};
+    }
+    // Return the next master boundary in AudioContext seconds. Never
+    // extrapolate past a discontinuity (loop wrap or end of track).
+    function startDelay(master, bars) {
+        var g = normalized(master.grid);
+        if (!g || !finite(master.time) || !(master.rate > 0) || [0,1,2,4].indexOf(bars) < 0) { return null; }
+        var period = (bars ? bars * g.beatsPerBar : 1) * 60 / g.bpm;
+        var n = Math.floor((master.time - g.anchorSec + 0.015 * master.rate) / period) + 1;
+        var target = g.anchorSec + n * period;
+        if (target >= master.seconds || (master.loop && target > master.loop.end + 1e-7)) { return null; }
+        return (target - master.time) / master.rate;
+    }
+    function correction(ms) {
+        if (Math.abs(ms) <= 10 || Math.abs(ms) > 80) { return 0; }
+        return -Math.sign(ms) * Math.min(Math.abs(ms) / 2000, Math.abs(ms) <= 30 ? 0.006 : 0.02);
     }
     function loopRange(start, end, duration, minimum) {
         minimum = minimum == null ? 0.015 : minimum;
@@ -221,6 +239,6 @@
         return normalized({bpm: bpm, anchorSec: Math.round(phaseSec * 10000) / 10000,
             beatsPerBar: 4, confidence: confidence, manual: false});
     }
-    return {phase: phase, syncPlan: syncPlan, normalize: normalized, each: each, visible: visible, nearest: nearest, beatAt: beatAt,
+    return {startDelay: startDelay, correction: correction, phase: phase, syncPlan: syncPlan, normalize: normalized, each: each, visible: visible, nearest: nearest, beatAt: beatAt,
         shift: shift, withBpm: withBpm, detect: detect, snap: snap, jumpTarget: jumpTarget, loopRange: loopRange, autoLoop: autoLoop, wrapLoop: wrapLoop};
 }));
