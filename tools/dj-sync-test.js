@@ -28,3 +28,25 @@ for(const bpm of [112,119.99,120,123.45,128,130]) {
     }
 }
 console.log('Beat Sync phase, boundaries, loops and 65 s pitch rounding simulation PASS');
+
+const {startDelay, correction} = require('../app/player/dj-beatgrid.js');
+for (const meter of [3, 4]) {
+    const ref = {...a, grid:{...a.grid,beatsPerBar:meter}};
+    const other = {...ref,time:ref.time+.5};
+    near(phase(ref,other,true).beats,1);
+    near(syncPlan(ref,other,true).time,ref.time);
+    near(phase(ref,other).beats,0);
+    near(startDelay(ref,0),.45);
+    for (const bars of [1,2,4]) near(startDelay(ref,bars),bars*meter*.5-1.05);
+    assert.strictEqual(startDelay({...ref,loop:{start:.5,end:1.3}},1),null);
+    assert.strictEqual(syncPlan(ref,{...other,grid:{...ref.grid,beatsPerBar:7-meter}},true),null);
+}
+near(startDelay({...a,rate:1.25},0),.36);
+near(startDelay({...a,time:1.699},0),.501);
+for (const ms of [-90,-10,0,10,90]) near(correction(ms),0);
+for (const ms of [-80,-30,-11,11,30,80]) {
+    let error = ms;
+    for (let i=0;i<50;i++) error += correction(error)*200;
+    assert(Math.abs(error)<=10);
+}
+console.log('Bar Sync, 3/4 and 4/4 boundaries, lock convergence and dead band PASS');
