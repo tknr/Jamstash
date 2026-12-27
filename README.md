@@ -1,6 +1,6 @@
 # Jamstash
 
-Stream music from your Subsonic or Airsonic server in a browser. Build a queue, export playlists or mix two tracks from the queue with **DJ Mode 0.2.18-r2**.
+Stream music from your Subsonic or Airsonic server in a browser. Build a queue, export playlists or mix two tracks from the queue with **DJ Mode 0.2.18-r3**.
 
 This fork adds a responsive player, an installable web app and two DJ decks to the [original Jamstash project](https://github.com/tsquillario/Jamstash).
 
@@ -59,6 +59,8 @@ The two decks share the regular player's queue. **Mix** puts waveforms, transpor
 
 ### Mixer and EQ
 
+The header icons show where each button takes you. Select the vinyl record for **Mix**, the sliders for **Mixer** or the gear for **Controls**.
+
 Open **Mixer** from **Mix** or **Controls**. Drag a knob up or down to adjust **Gain**, **High**, **Mid**, **Low** or **Filter**. Drag Filter down for low-pass or up for high-pass. Tap the label under a knob to reset it. The vertical faders adjust deck levels. Switch back with **Mix** or the **Controls** icon. Settings stay in effect until you close DJ Mode.
 
 Tap **KILL LO**, **MID** or **HI** below either deck to cut that band. An active switch turns red with a white underline. Tap again to restore the band at its current EQ setting. All three switches together mute that deck. A red line on the Mix/Mixer button indicates that at least one band is cut.
@@ -97,7 +99,7 @@ The phase meter shows how far the follower is ahead (+) or behind (−). **ADJ**
 
 [Advanced Sync 操作手順](docs/DJ-0.2.17.ja.md) · [Beat Sync](docs/DJ-0.2.16.ja.md) · [コンパクトメニュー](docs/Compact-Menu.ja.md)
 
-Screenshots show DJ Mode 0.2.17 and the 0.2.18-r2 mixer running in Chromium with a local test server, fictional track names and synthetic test signals. The portrait views use a 375 × 667 viewport. DJ Mode 0.2.17 was also checked on desktop Firefox and iOS Safari.
+Screenshots show DJ Mode 0.2.17 and the 0.2.18-r3 mixer running in Chromium with a local test server, fictional track names and synthetic test signals. The portrait views use a 375 × 667 viewport. DJ Mode 0.2.17 was also checked on desktop Firefox and iOS Safari.
 
 ## Build and test
 

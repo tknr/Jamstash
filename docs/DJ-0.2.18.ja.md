@@ -1,4 +1,26 @@
-# DJ Mode 0.2.18-r2 ｜ Mixer の使い方
+# DJ Mode 0.2.18-r3 ｜ Mixer の使い方
+
+画面上部には、切り替え先の 2 画面のボタンが表示されます。
+
+| アイコン | 移動先 | 主な操作 |
+| --- | --- | --- |
+| レコード | Mix | 波形、Loop、Sync |
+| スライダー | Mixer | Gain、EQ、Filter、KILL |
+| 歯車 | Controls | Beat Grid、再生エンジン |
+
+### スマートフォンの画面上部
+
+**Mix** から Mixer・Controls へ
+
+![Mix の上部](screenshots/menu-Mix.png)
+
+**Mixer** から Mix・Controls へ
+
+![Mixer の上部](screenshots/menu-Mixer.png)
+
+**Controls** から Mixer・Mix へ
+
+![Controls の上部](screenshots/menu-Controls.png)
 
 **Mix** または **Controls** の上部にある **Mixer** を押すと、左右の Deck の Gain、High、Mid、Low、Filter を同時に操作できます。水色が A、オレンジが B です。
 
@@ -28,7 +50,7 @@ Vestax PCV-275 取扱説明書 6 ページのスイッチ 25 ～ 27 を参考に
 2. ノブを上下にドラッグします。たとえば A の Low を下に動かすと低音が減り、B の Filter を下に動かすと高音が減ります。キーボードでは Tab でノブを選び、矢印キーで微調整できます。
 3. ノブ下の **Low −9** などの表示を押すと、その項目だけが 0 dB または Off に戻ります。
 4. 縦の **Level** で各 Deck の音量を、下部のクロスフェーダーで A と B のバランスを調整します。
-5. 上部の **Mix** で波形画面に、スライダーのアイコンで **Controls** に移動します。画面の切替や曲の入れ替えでも設定は維持されます。DJ を閉じると初期値に戻ります。
+5. 上部の **Mix** で波形画面に、歯車のアイコンで **Controls** に移動します。画面の切替や曲の入れ替えでも設定は維持されます。DJ を閉じると初期値に戻ります。
 
 ## ノブの設定範囲
 

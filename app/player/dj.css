@@ -100,6 +100,7 @@
 #jam-dj header { gap: 5px; }
 #jam-dj header b { flex: 1; }
 #jam-dj header button { font-size: 14px; padding: 0 9px; }
+#jam-dj header .mx-mode .dj-icon, #jam-dj header .mx-mixer .dj-icon { font-size: 16px; }
 #jam-dj header .mx-mode { background: #34465b; }
 #jam-dj .mx-stage[hidden], #jam-dj [hidden], #jam-dj.mx-open main, #jam-dj.mx-open footer { display: none; }
 #jam-dj.mx-open {
@@ -362,10 +363,11 @@
 /* The abbreviated DJ-specific loop controls keep their textual meanings.
    On compact panels omit the redundant icon, not the action label. */
 @media (max-width: 900px), (max-height: 560px) {
-    #jam-dj.mx-open header .mx-mode .dj-icon-text,
+    #jam-dj header .mx-mixer .dj-icon-text,
+    #jam-dj header .mx-mode .dj-icon-text,
     #jam-dj.mx-open header .mx-exit .dj-icon-text,
     #jam-dj .mx-stage .dj-loop-tools .dj-icon { display: none; }
-    #jam-dj.mx-open header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 40px; }
+    #jam-dj header .mx-mixer, #jam-dj header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 40px; }
     #jam-dj .mx-stage .mx-load .load { flex-basis: 44px; }
 }
 
@@ -462,7 +464,7 @@
     #jam-dj header .mx-panel, #jam-dj header .mx-zoom { font-size: 12px; padding: 0 2px; }
     #jam-dj header .mx-sync-master { width: 66px; }
     #jam-dj header .mx-phase { flex: 0 1 72px; font-size: 11px; }
-    #jam-dj.mx-open header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 32px; padding: 0 3px; }
+    #jam-dj header .mx-mixer, #jam-dj header .mx-mode, #jam-dj.mx-open header .mx-exit { min-width: 32px; padding: 0 3px; }
 }
 
 /* Advanced Sync shares the existing beat tool row. */
@@ -564,7 +566,6 @@
 #jam-dj .mx-console .dj-eq > .dj-vu.dj-over::after { inset: 0 0 auto; height: 10px; width: 100%; }
 
 @media (max-width: 900px), (max-height: 560px) {
-    #jam-dj header .mx-mixer { font-size: 12px; padding: 0 5px; }
     #jam-dj .mx-console { grid-template-rows: 68px minmax(0,1fr) 34px 46px; }
     #jam-dj .mx-console .mx-cue button { font-size: 11px; padding: 0; }
     #jam-dj .mx-console .dj-eq-row button { font-size: 11px; }
