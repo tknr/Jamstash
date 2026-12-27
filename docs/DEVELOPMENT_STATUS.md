@@ -1,12 +1,13 @@
 # Jamstash Development Status
 
-更新基準: 2026-12-26（JST）。新しいリリース・実機確認・仕様変更時に更新する。
+更新基準: 2026-12-27（JST）。新しいリリース・実機確認・仕様変更時に更新する。
 固定的な開発環境・方針は [AI_CONTEXT.md](AI_CONTEXT.md) と [../AGENTS.md](../AGENTS.md)。
 
 ## 実機確認済みベース
 
-- DJ Mode **0.2.16**（Jamstash 本体 4.7.4 とは別管理）
-- ユーザーによる実機確認と `feature/dj-mode-0.2.16` への push が完了。
+- DJ Mode **0.2.18-r1**（Jamstash 本体 4.7.4 とは別管理）
+- 0.2.18-r1 はユーザーが実機で動作確認済み。
+- 0.2.17 は Firefox、iOS Safari でユーザーが実機確認し、master へのマージと README の更新が完了。
 
 ## 確認済みの開発内容
 
@@ -57,7 +58,7 @@ Yarn の既存 peer dependency 警告は残るが、直近ビルドは成功し�
 - Native Stream/Preload の Loop はメディアシークによる近似処理（最小1秒）。
   精密・短い Loop は PCM を推奨する。PCM の Loop 最小は15 ms。
 - Loop 範囲は同一ロード中のセッション状態。曲の再ロード・DJ終了後の永続化は未実装。
-- 3 Band EQ、Filter、VU Meter、FX、DJ Library の一括解析・Saved Loop、MIDI は今後の候補。
+- FX、DJ Library の一括解析・Saved Loop、MIDI は今後の候補。
 - iOS MIDI 接続、独立ヘッドホン出力、実機の物理レイテンシーは別途検証が必要。
 
 ## DJ Mode 0.2.16
@@ -94,7 +95,7 @@ Key Lock OFF。120 BPM で 60.5 秒間の音声グラフを測定したリリー
 
 - Tempo / Beat / Bar、Master 交代時の追従、LOCK、再生予約、Mix の Sync パネルを追加。
 - 既存の SET 1 に 3 / 4 拍の選択を追加。Grid の保存形式、解析、PWA 保存範囲は維持。
-- iPhone SE3 Safari での実機確認は未実施。
+- その後 Firefox と iOS Safari でユーザーが実機確認済み。
 
 ### 0.2.17 自動検証（2026-12-26）
 
@@ -116,11 +117,49 @@ Key Lock OFF。120 BPM で 60.5 秒間の音声グラフを測定したリリー
   Firefox 用の仮想出力を外して再実行。準備済み PCM Key Lock の入力からグラフ出力までは
   WebKit 29.0 ms、Chromium 30.5 ms。
 
+## DJ Mode 0.2.18
+
+開発ブランチ `feature/dj-mode-0.2.18`。master の d6fd018 を基準とする。[操作・実機確認](DJ-0.2.18.ja.md)。
+
+- Deck 別 Gain、3 バンド EQ、LP/HP Filter、プリフェーダーと Master のレベルメーターを追加。
+- Mix の EQ パネルと Controls で設定を共有。操作値は DJ セッション内のみ保持する。
+- PCM、Stream、Native Preload の共通経路で処理する。解析、保存データ、同期処理、PWA の保存範囲は変更しない。
+- Firefox と iOS Safari での実機確認は未実施。
+
+### 0.2.18 自動検証（2026-12-27）
+
+- Firefox 162.0.1、WebKit 27.2、Chromium 159.0.8154.6（Edge 代替）で Grunt 配布版の 6 パネル × 5 画面サイズ、PWA、ソース版の音声試験に合格。
+- 3 ブラウザの OfflineAudioContext で Gain +6.00 dB、各 −12 dB 設定時の Low（60 Hz）−11.95 dB、Mid（1 kHz）−12.00 dB、High（10 kHz）−11.77 dB。リセット時 0.00 dB。
+- PCM 120 BPM、60.5 秒の最大位相差は順に 0.680 / 0.000 / 0.000 ms。
+- WebKit と Chromium のエンジン回帰で入力・出力メーター、Native の Deck 分離、PCM Key Lock、100 周以上の同時 Loop に合格。準備済み PCM Key Lock の入力からグラフ出力まで 34.0 / 25.8 ms。物理出力の測定は未実施。
+- Chromium で別途、ピーク警告、Filter 連続 100 回と Beat LOCK、Load 時の維持、DJ 再起動での初期化を確認。
+
+## DJ Mode 0.2.18-r1
+
+開発ブランチ `feature/dj-mode-0.2.18-r1`。0.2.18 適用後が対象。[画面と操作方法](DJ-0.2.18.ja.md)。
+
+- Gain・3 バンド EQ・Filter を Mixer 専用画面に集約。Mix と Controls の上部から開く。音声処理は 0.2.18 と共通。
+- 縦向きは波形の下に両 Deck を配置。横向きは BPM 表示の間に両 Deck を配置。Level とメーターを縦に表示。
+- Node、Grunt dist、PWA、3 ブラウザーの同期・画面回帰に合格。各ブラウザーで 5 サイズの Mixer 操作領域を確認。
+- Firefox 162.0.1、WebKit 27.2、Chromium 159.0.8154.6 の 375 × 667 と 667 × 375 で、Level を上げ下げし Mix に戻って値が一致することを確認。
+- Chromium のタッチエミュレーションで、両 Deck の Mid を同時に逆方向に操作して +8 / −8 dB に設定し、タップで 0 dB に戻ることを確認。
+- WebKit と Chromium の音声エンジン回帰に合格。実機で画面回転、複数指操作、再生中の音切れの有無を要確認。
+
+## DJ Mode 0.2.18-r2
+
+開発ブランチ `feature/dj-mode-0.2.18-r2`。0.2.18-r1 適用後が対象。[操作ガイド](DJ-0.2.18.ja.md)。
+
+- PCV-275 の ISOLATOR SECTION を参考に、各 Deck に LO / MID / HI の独立した KILL を追加。EQ と Filter の後、Deck メーターと Level の前で処理する。
+- 初回使用時に 4 次 Linkwitz-Riley フィルターを構築。250 Hz / 4 kHz は Jamstash 側の設計値。全解除時は分割をバイパス。5 ms の時定数で切り替える。
+- Chromium の 48 kHz ステレオ試験で 50 Hz / 1 kHz / 12 kHz の減衰はそれぞれ 55.93 / 42.59 / 45.80 dB。各帯域だけを残す場合の同じテスト信号の変化は 0.06 dB 以内。
+- Chromium で縦横のタッチ操作、片側の消音、EQ 維持、100 回の連続切替を確認。WebKit と Chromium で音声エンジン回帰に合格。
+- Node・Grunt・3 ブラウザーの操作、同期、PWA 各試験に合格。一括実行は WebKit の Service Worker 有効化後に停止したため、同一ビルドで WebKit PWA を再実行し、以降の Chromium 試験を個別に完了。
+- 実機で連続切替の異音、操作性、画面回転後の保持を要確認。
+
 ## 将来ロードマップ（案・未実装）
 
 | バージョン候補 | テーマ |
 | --- | --- |
-| 0.2.18 | Mixer & EQ（3 Band EQ、Filter、VU Meter、Gain） |
 | 0.2.19 | FX Engine |
 | 0.2.20 | DJ Library（一括解析、BPM検索、Saved Loop） |
 | 0.2.21 | MIDI Controller（Vestax Spin 2、MIDI Learn 等） |

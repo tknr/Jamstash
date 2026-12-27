@@ -184,7 +184,7 @@
 #jam-dj .mx-play { grid-column: var(--edge); grid-row: 6; justify-content: center; }
 #jam-dj .mx-play button { border-radius: 50%; height: 54px; flex: 0 0 54px; font-size: 22px; }
 #jam-dj .mx-cross { grid-column: 3 / 5; grid-row: 6; padding: 0 6%; }
-#jam-dj .mx-cross span:last-of-type { order: 2; color: #ffba70; }
+#jam-dj .mx-cross span:nth-of-type(2) { order: 2; color: #ffba70; }
 #jam-dj .mx-cross span:first-child { color: #6fe3ec; }
 #jam-dj .mx-cross .cross { flex: 1; height: 46px; accent-color: #d1dce6; touch-action: none; }
 @media (max-width: 900px), (max-height: 560px) {
@@ -472,3 +472,158 @@
 #jam-dj .dj-sync-tools output { font: bold 11px monospace; text-align: center; width: 5ch; color: #8ce5ed; }
 #jam-dj .dj-sync-tools .dj-follow, #jam-dj .dj-sync-tools .dj-start { padding: 0; font-size: 11px; }
 #jam-dj .dj-follow[aria-pressed=true], #jam-dj .play.dj-queued { background: #19545a; box-shadow: inset 0 0 0 2px #6fe3ec; }
+
+#jam-dj .mx-load, #jam-dj .mx-cross, #jam-dj .dj-level-label, #jam-dj footer label:last-child { position: relative; }
+#jam-dj .dj-vu {
+    position: absolute; inset: auto 0 0; height: 4px; overflow: hidden; pointer-events: none;
+    border-radius: 2px; background: linear-gradient(90deg,#46dfae 0 72%,#ffc151 80% 93%,#ff535e 96%);
+}
+#jam-dj .dj-vu::before { content: ""; position: absolute; inset: 0 0 0 auto; width: var(--silent,100%); background: #394657; }
+#jam-dj .dj-vu.dj-over::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 12px; background: #ff4353; }
+#jam-dj .mx-load .dj-vu { right: 50px; }
+#jam-dj .mx-cross .dj-vu { left: 12%; right: 12%; }
+
+/* Mixer is a third view. Transport and audio controls keep their DOM identity. */
+#jam-dj header .mx-mixer { background: #21404b; border-color: #477784; color: #aff3f7; }
+#jam-dj .mx-stage:not(.mx-console) .dj-eq,
+#jam-dj .mx-console .mx-tools, #jam-dj .mx-console .mx-beat-tools,
+#jam-dj .mx-console .mx-scope, #jam-dj .mx-console .mx-fader { display: none; }
+#jam-dj .mx-console {
+    grid-template-columns: 11% 12% 1fr 1fr 12% 11%;
+    grid-template-rows: clamp(64px,13vh,108px) minmax(0,1fr) 46px 62px;
+}
+#jam-dj .mx-console .mx-A { --outer: 1; --inner: 2; --disc: 1 / 3; }
+#jam-dj .mx-console .mx-B { --outer: 2; --inner: 1; --disc: 5 / 7; }
+#jam-dj .mx-console .mx-side { grid-column: var(--disc); grid-row: 2; justify-content: center; }
+#jam-dj .mx-console .mx-dial {
+    width: 91%; max-height: 100%; aspect-ratio: 1; justify-content: center;
+    border-radius: 50%; border: 1px solid #435060; box-shadow: inset 0 0 0 5px #0b1016;
+    background: radial-gradient(circle,#1a2430 54%,#101821 55%,#080d14 68%,#273444 69%);
+}
+#jam-dj .mx-console .mx-clock { display: block; order: 2; color: #c1cddd; font-size: 12px; }
+#jam-dj .mx-console .mx-sync { grid-row: 3; grid-column: var(--cue); }
+#jam-dj .mx-console .mx-bend { grid-row: 3; }
+#jam-dj .mx-console .mx-play, #jam-dj .mx-console .mx-cue, #jam-dj .mx-console .mx-cross { grid-row: 4; }
+#jam-dj .mx-console .dj-eq {
+    grid-column: var(--lane); grid-row: 2 / 4; display: grid; position: relative;
+    grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(4,minmax(0,1fr)) 38px;
+    gap: 2px; border-radius: 9px; padding: 4px; background: linear-gradient(#222e3d,#151d28);
+    box-shadow: inset 0 2px var(--accent);
+}
+#jam-dj .mx-console .dj-eq-row {
+    grid-column: var(--outer); justify-content: center; flex-direction: column; gap: 0;
+    height: 100%; container-type: size; touch-action: none;
+}
+#jam-dj .mx-console .band-filter { grid-row: 1; }
+#jam-dj .mx-console .band-gain { grid-column: var(--inner); grid-row: 1; }
+#jam-dj .mx-console .band-high { grid-row: 2; }
+#jam-dj .mx-console .band-mid { grid-row: 3; }
+#jam-dj .mx-console .band-low { grid-row: 4; }
+#jam-dj .mx-console .dj-knob {
+    --arc: conic-gradient(from 225deg,#4a5c70 0 75%,transparent 75%);
+    position: relative; width: min(82cqw, 100cqh - 25px, 82px); aspect-ratio: 1;
+    border-radius: 50%; background: var(--arc); touch-action: none; cursor: ns-resize; user-select: none;
+}
+#jam-dj .mx-console .dj-adjusted .dj-knob {
+    --arc: conic-gradient(from 225deg,#42556b 0 calc(135deg + min(0deg,var(--angle))),
+        var(--accent) 0 calc(135deg + max(0deg,var(--angle))),#42556b 0 270deg,transparent 0);
+}
+#jam-dj .dj-knob::before {
+    content: ""; position: absolute; inset: 7%; border: 2px solid #0c121a;
+    border-radius: 50%; background: linear-gradient(#48596c,#243142); box-shadow: inset 0 1px #65758a,0 2px 5px #0007;
+}
+#jam-dj .dj-knob::after {
+    content: ""; position: absolute; width: 7%; height: 25%; top: 15%; left: 46.5%;
+    transform-origin: 50% 140%; transform: rotate(var(--angle)); background: #eff7ff; border-radius: 4px;
+}
+#jam-dj .dj-knob:focus-within { outline: 1px solid var(--accent); outline-offset: 1px; }
+#jam-dj .dj-knob input[type=range] {
+    position: absolute; inset: 0; height: 100%; opacity: 0; pointer-events: none;
+}
+#jam-dj .mx-console .dj-eq-row button {
+    flex: 0 0 24px; min-height: 0; width: 96%; max-width: 108px; padding: 0;
+    border: 0; font-size: 12px; color: #d1dce6; background: #101923; white-space: nowrap;
+}
+#jam-dj .mx-console .dj-adjusted button { color: var(--accent); }
+#jam-dj .mx-console .dj-level-label {
+    grid-column: var(--inner); grid-row: 2 / 5; height: 100%; flex-direction: column;
+    color: var(--accent); justify-content: center; gap: 4px; padding: 6px 0;
+}
+#jam-dj .mx-console .dj-level-label .dj-icon { display: none; }
+#jam-dj .mx-console .dj-level-label .dj-label-text { flex: none; font-size: 12px; }
+#jam-dj .mx-console .level {
+    writing-mode: vertical-lr; direction: rtl; width: 42px; height: 0; min-height: 0;
+    flex: 1 1 0; accent-color: var(--accent); touch-action: none;
+}
+#jam-dj .mx-console .dj-eq > .dj-vu {
+    grid-row: 2 / 5; grid-column: var(--inner) / span 1; inset: 8% auto 8% 4%; height: auto; width: 6px;
+    background: linear-gradient(to top,#46dfae 0 72%,#ffc151 80% 93%,#ff535e 96%);
+}
+#jam-dj .mx-console .mx-B .dj-eq > .dj-vu { left: auto; right: 4%; }
+#jam-dj .mx-console .dj-eq > .dj-vu::before { inset: 0 0 auto; height: var(--silent,100%); width: 100%; }
+#jam-dj .mx-console .dj-eq > .dj-vu.dj-over::after { inset: 0 0 auto; height: 10px; width: 100%; }
+
+@media (max-width: 900px), (max-height: 560px) {
+    #jam-dj header .mx-mixer { font-size: 12px; padding: 0 5px; }
+    #jam-dj .mx-console { grid-template-rows: 68px minmax(0,1fr) 34px 46px; }
+    #jam-dj .mx-console .mx-cue button { font-size: 11px; padding: 0; }
+    #jam-dj .mx-console .dj-eq-row button { font-size: 11px; }
+}
+@media (min-width:580px) and (max-height:450px) {
+    #jam-dj .mx-console { grid-template-columns: 10% 11% 1fr 1fr 11% 10%; grid-template-rows: 56px minmax(0,1fr) 30px 42px; gap: 2px; }
+    #jam-dj .mx-console .mx-top { grid-template-rows: 30px 1fr; }
+    #jam-dj .mx-console .mx-track { display: none; }
+    #jam-dj .mx-console .dj-eq { grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: repeat(3,minmax(0,1fr)) 30px; }
+    #jam-dj .mx-console .mx-A { --outer: 1; --inner: 3; }
+    #jam-dj .mx-console .mx-B { --outer: 3; --inner: 1; }
+    #jam-dj .mx-console .band-filter { grid-column: 2; }
+    #jam-dj .mx-console .band-gain { grid-column: 2; grid-row: 2; }
+    #jam-dj .mx-console .band-high { grid-row: 1; }
+    #jam-dj .mx-console .band-mid { grid-row: 2; }
+    #jam-dj .mx-console .band-low { grid-row: 3; }
+    #jam-dj .mx-console .dj-eq > .dj-vu, #jam-dj .mx-console .dj-level-label { grid-row: 1 / 4; }
+    #jam-dj .mx-console .dj-eq-row button { flex-basis: 19px; font-size: 10px; }
+    #jam-dj .mx-console .dj-knob { width: min(90cqw,100cqh - 19px); }
+    #jam-dj .mx-console .mx-play button { height: 40px; flex-basis: 40px; }
+    #jam-dj .mx-console .mx-cross .cross { height: 36px; }
+}
+@media (max-width:579px), (orientation:portrait) and (max-width:900px) {
+    #jam-dj header .mx-panel { max-width: 64px; }
+    #jam-dj .mx-console {
+        grid-template-columns: repeat(6,minmax(0,1fr));
+        grid-template-rows: 68px 7% 7% minmax(0,1fr) 34px 36px 48px;
+    }
+    #jam-dj .mx-console .mx-A { --outer: 1; --inner: 2; --disc: 2 / 4; }
+    #jam-dj .mx-console .mx-B { --outer: 2; --inner: 1; --disc: 4 / 6; }
+    #jam-dj .mx-console .mx-scope { display: flex; grid-column: 1 / 7; }
+    #jam-dj .mx-console .mx-A .mx-scope { grid-row: 2; }
+    #jam-dj .mx-console .mx-B .mx-scope { grid-row: 3; }
+    #jam-dj .mx-console .dj-eq { grid-row: 4; grid-column: var(--half); }
+    #jam-dj .mx-console .band-high, #jam-dj .mx-console .band-mid, #jam-dj .mx-console .band-low { grid-column: var(--inner); }
+    #jam-dj .mx-console .dj-level-label, #jam-dj .mx-console .dj-eq > .dj-vu { grid-column: var(--outer) / span 1; }
+    #jam-dj .mx-console .mx-side { grid-row: 5; }
+    #jam-dj .mx-console .mx-dial { border: 0; box-shadow: none; aspect-ratio: auto; height: auto; background: none; }
+    #jam-dj .mx-console .mx-clock, #jam-dj .mx-console .percent, #jam-dj .mx-console .mx-bend { display: none; }
+    #jam-dj .mx-console .mx-sync { grid-column: var(--edge); grid-row: 5; }
+    #jam-dj .mx-console .mx-cue { grid-row: 6; }
+    #jam-dj .mx-console .mx-play, #jam-dj .mx-console .mx-cross { grid-row: 7; }
+}
+
+#jam-dj .mx-console .dj-kills {
+    grid-column: 1 / -1; grid-row: -2 / -1; align-self: stretch; align-items: stretch; gap: 3px;
+}
+#jam-dj .dj-kills button {
+    flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; padding: 0;
+    color: #d5e1ed; background: #263446; border: 1px solid #526478;
+    font-size: 12px; font-weight: bold; line-height: 1; touch-action: manipulation;
+}
+#jam-dj .dj-kills button::before { content: "KILL "; font-size: 10px; }
+#jam-dj .dj-kills button[aria-pressed=true] {
+    background: #9c2535; color: white; border-color: #ff9d9d; box-shadow: inset 0 3px 5px #681a28;
+    border-bottom: 3px solid white;
+}
+#jam-dj header .mx-mixer.dj-kill-active { border-color: #ff8080; box-shadow: inset 0 -3px #ff6575; }
+@media (max-width: 960px) {
+    #jam-dj .dj-kills button { flex-direction: column; gap: 2px; }
+    #jam-dj .dj-kills button::before { display: block; font-size: 9px; }
+}

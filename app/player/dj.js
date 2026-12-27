@@ -1,4 +1,4 @@
-/* DJ 0.2.17 — Keep the real-time controls outside Angular's digest cycle. */
+/* DJ 0.2.18-r2 — Keep the real-time controls outside Angular's digest cycle. */
 (function () {
     'use strict';
 
@@ -1349,16 +1349,227 @@
         };
     }
 
+    // Keep the same graph for PCM, native playback, seeks and source changes.
+    // The neutral filter runs through a unity dry path. The two wet paths
+    // never change filter type while audible.
+    function channelStrip(ctx, output) {
+        var nodes = [];
+        function gain(value) {
+            var node = ctx.createGain();
+            node.gain.value = value; nodes.push(node);
+            return node;
+        }
+        function filter(type, hz) {
+            var node = ctx.createBiquadFilter();
+            node.type = type; node.frequency.value = hz;
+            if (type === 'peaking') { node.Q.value = 0.8; }
+            if (type === 'lowpass' || type === 'highpass') { node.Q.value = -3; }
+            nodes.push(node);
+            return node;
+        }
+        var input = gain(1), sum = gain(1);
+        var low = filter('lowshelf', 250), mid = filter('peaking', 1000), high = filter('highshelf', 4000);
+        var top = Math.min(20000, ctx.sampleRate * 0.47);
+        var lp = filter('lowpass', top), hp = filter('highpass', 20);
+        var dry = gain(1), left = gain(0), right = gain(0);
+        input.connect(low); low.connect(mid); mid.connect(high);
+        high.connect(dry); dry.connect(sum);
+        high.connect(lp); lp.connect(left); left.connect(sum);
+        high.connect(hp); hp.connect(right); right.connect(sum);
+        // Keep the neutral path phase-transparent. Build the isolator on first use.
+        var bypass = gain(1), post = gain(1), gates, killed = {Low:false, Mid:false, High:false};
+        sum.connect(bypass); bypass.connect(post); post.connect(output);
+        function isolator() {
+            // Linkwitz-Riley 4th order. Web Audio LP/HP Q is in dB.
+            function split(source, type, hz) {
+                for (var i = 0; i < 2; i++) {
+                    var stage = filter(type, hz);
+                    stage.Q.value = -10 * Math.log10(2);
+                    source.connect(stage); source = stage;
+                }
+                return source;
+            }
+            var upper = split(sum, 'highpass', 250);
+            // Match the phase of the second crossover on the low branch.
+            var align = filter('allpass', 4000);
+            align.Q.value = Math.SQRT1_2;
+            split(sum, 'lowpass', 250).connect(align);
+            gates = {Low: gain(0), Mid: gain(0), High: gain(0)};
+            align.connect(gates.Low);
+            split(upper, 'lowpass', 4000).connect(gates.Mid);
+            split(upper, 'highpass', 4000).connect(gates.High);
+            Object.keys(gates).forEach(function (key) { gates[key].connect(post); });
+        }
+        function kill(name, on) {
+            if (!gates) { isolator(); }
+            killed[name] = on;
+            var active = killed.Low || killed.Mid || killed.High;
+            var at = ctx.currentTime;
+            function fade(node, audible) {
+                node.gain.setTargetAtTime(audible ? 1 : 0, at, 0.005);
+            }
+            fade(bypass, !active);
+            Object.keys(gates).forEach(function (key) { fade(gates[key], active && !killed[key]); });
+        }
+        var bands = {Low: low, Mid: mid, High: high};
+        function set(name, value) {
+            var at = ctx.currentTime;
+            function smooth(param, target) {
+                param.cancelScheduledValues(at);
+                param.setTargetAtTime(target, at, 0.008);
+            }
+            if (name === 'Gain') { smooth(input.gain, Math.pow(10, value / 20)); }
+            else if (name === 'Filter') {
+                var amount = Math.abs(value) / 100, wet = Math.min(1, amount * 10);
+                smooth(lp.frequency, top * Math.pow(80 / top, Math.max(0, -value / 100)));
+                smooth(hp.frequency, 20 * Math.pow(Math.min(8000, top) / 20, Math.max(0, value / 100)));
+                smooth(dry.gain, 1 - wet);
+                smooth(left.gain, value < 0 ? wet : 0);
+                smooth(right.gain, value > 0 ? wet : 0);
+            } else { smooth(bands[name].gain, value); }
+        }
+        return {input: input, preFader: post, kill: kill, set: set, destroy: function () {
+            nodes.forEach(function (node) { node.disconnect(); });
+        }};
+    }
+
+    // Sample both channels independently so out-of-phase stereo cannot
+    // disappear from the meter. These taps never feed the audio output.
+    function levelMeter(ctx, source, label) {
+        var bar = document.createElement('span'), split = ctx.createChannelSplitter(2);
+        bar.className = 'dj-vu';
+        bar.setAttribute('role', 'meter');
+        bar.setAttribute('aria-label', label + ' RMS in dBFS');
+        bar.setAttribute('aria-valuemin', '-48'); bar.setAttribute('aria-valuemax', '0');
+        bar.setAttribute('aria-valuenow', '-48');
+        var samples = new Float32Array(2048), rms = 0, clipUntil = 0, previous = -49;
+        source.connect(split);
+        var channels = [0,1].map(function (index) {
+            var tap = ctx.createAnalyser();
+            tap.fftSize = samples.length; split.connect(tap, index);
+            return tap;
+        });
+        function update(now, audible) {
+            var energy = 0, peak = 0;
+            if (audible) {
+                for (var c = 0; c < channels.length; c++) {
+                    channels[c].getFloatTimeDomainData(samples);
+                    var sum = 0;
+                    for (var i = 0; i < samples.length; i++) {
+                        var v = samples[i];
+                        sum += v * v;
+                        peak = Math.max(peak, Math.abs(v));
+                    }
+                    energy = Math.max(energy, sum / samples.length);
+                }
+            }
+            rms = audible ? Math.max(Math.sqrt(energy), rms * 0.85) : 0;
+            if (peak >= 1) { clipUntil = now + 700; }
+            bar.classList.toggle('dj-over', audible && now < clipUntil);
+            var db = Math.max(-48, Math.min(0, Math.round(20 * Math.log10(rms || 1e-6))));
+            if (db !== previous) {
+                bar.style.setProperty('--silent', -db * 100 / 48 + '%');
+                bar.setAttribute('aria-valuenow', db);
+                bar.title = label + ' · ' + (db === -48 ? '≤ ' : '') + db + ' dBFS';
+                previous = db;
+            }
+        }
+        return {bar: bar, update: update, destroy: function () {
+            source.disconnect(split); split.disconnect();
+        }};
+    }
+
+    // Native range inputs retain keyboard and assistive technology support.
+    // Pointer motion is relative, so touching a knob never jumps to a value.
+    function equalizer(host, side, strip, releases, mixerButton) {
+        var group = document.createElement('div');
+        group.className = 'dj-eq';
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', 'Deck ' + side + ' mixer');
+        ['Filter','Gain','High','Mid','Low'].forEach(function (name) {
+            var row = document.createElement('div'), dial = document.createElement('div');
+            var slider = document.createElement('input'), reset = document.createElement('button');
+            var filter = name === 'Filter', label = 'Deck ' + side + ' ' + name;
+            row.className = 'dj-eq-row band-' + name.toLowerCase();
+            dial.className = 'dj-knob';
+            slider.type = 'range'; slider.className = 'dj-eq-' + name.toLowerCase();
+            slider.min = filter ? -100 : name === 'Gain' ? -18 : -24;
+            slider.max = filter ? 100 : 12; slider.step = filter ? 1 : 0.5; slider.value = 0;
+            slider.setAttribute('aria-label', label);
+            slider.setAttribute('aria-orientation', 'vertical');
+            reset.type = 'button'; reset.title = 'Reset ' + label;
+            reset.setAttribute('aria-label', reset.title);
+            function refresh() {
+                var n = Number(slider.value);
+                var text = filter ? (n ? (n < 0 ? 'L' : 'H') + Math.abs(n) : 'Off') : (n > 0 ? '+' : '') + n;
+                reset.textContent = name + ' ' + text;
+                row.classList.toggle('dj-adjusted', n !== 0);
+                dial.style.setProperty('--angle', (n * 135 / Math.abs(n < 0 ? slider.min : slider.max)) + 'deg');
+                slider.setAttribute('aria-valuetext', filter ? (n ? (n < 0 ? 'Low-pass ' : 'High-pass ') +
+                    Math.abs(n) + '%' : 'Off') : text + ' dB');
+            }
+            var pointer = null, startY, initial;
+            function end(e) {
+                if (!e || e.pointerId === pointer) { pointer = null; }
+            }
+            dial.onpointerdown = function (e) {
+                if (pointer !== null || e.button !== 0) { return; }
+                e.preventDefault();
+                dial.setPointerCapture(e.pointerId);
+                pointer = e.pointerId; startY = e.clientY; initial = Number(slider.value);
+                slider.focus({preventScroll: true});
+            };
+            dial.onpointermove = function (e) {
+                if (pointer !== e.pointerId) { return; }
+                var before = slider.value;
+                slider.value = initial + (startY - e.clientY) * (filter ? 1 : 0.25);
+                if (slider.value !== before) { slider.oninput(); }
+            };
+            dial.onpointerup = dial.onpointercancel = dial.onlostpointercapture = end;
+            releases.push(function () { end(); });
+            slider.oninput = function () { strip.set(name, Number(slider.value)); refresh(); };
+            reset.onclick = function () { end(); slider.value = 0; slider.oninput(); };
+            refresh();
+            dial.appendChild(slider); row.appendChild(dial); row.appendChild(reset);
+            group.appendChild(row);
+        });
+        var switches = document.createElement('div');
+        switches.className = 'dj-kills';
+        switches.setAttribute('role', 'group');
+        switches.setAttribute('aria-label', 'Deck ' + side + ' isolator');
+        ['Low','Mid','High'].forEach(function (name, i) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = ['LO','MID','HI'][i];
+            button.title = 'Kill Deck ' + side + ' ' + name;
+            button.setAttribute('aria-label', button.title);
+            button.setAttribute('aria-pressed', 'false');
+            button.onclick = function () {
+                var on = button.getAttribute('aria-pressed') !== 'true';
+                strip.kill(name, on);
+                button.setAttribute('aria-pressed', String(on));
+                mixerButton.classList.toggle('dj-kill-active',
+                    !!host.closest('.mx-stage').querySelector('.dj-kills [aria-pressed="true"]'));
+            };
+            switches.appendChild(button);
+        });
+        group.appendChild(switches);
+        host.appendChild(group);
+        return group;
+    }
+
     function mixer(dialog, player, settings, ctx) {
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
+        var faders = [ctx.createGain(), ctx.createGain()];
         master.connect(ctx.destination);
-        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.17</b>' +
+        dialog.innerHTML = '<header><b>Jamstash / DJ 0.2.18-r2</b>' +
             '<button class="mx-sync-mode" aria-label="Beat Sync" aria-pressed="false" title="Cycle Tempo / Beat / Bar Sync">Tempo</button>' +
             '<select class="mx-sync-master" aria-label="Beat Sync master deck"><option value="auto">Auto</option>' +
             '<option value="A">M A</option><option value="B">M B</option></select>' +
             '<span class="mx-phase" role="meter" aria-label="Follower phase in beats" aria-valuemin="-0.5" aria-valuemax="0.5" hidden></span>' +
             '<button class="mx-recover" hidden>Retry audio</button><button class="mx-zoom" title="Change waveform time span">8 s</button>' +
             '<select class="mx-panel" aria-label="Mix operation panel"><option value="jump">Jump</option><option value="hot">Pads</option><option value="loop">Loop</option><option value="loop-edit">Loop edit</option><option value="sync">Sync</option></select>' +
+            '<button class="mx-mixer" title="Switch to Mixer">Mixer</button>' +
             iconButton('mx-mode', 'compact-disc', 'Switch to Mix', 'Mix') +
             iconButton('mx-exit', 'xmark', 'Exit DJ', 'Exit DJ') + '</header>' +
             '<div class="mx-stage" hidden>' + performanceDeck('A') + performanceDeck('B') +
@@ -1382,6 +1593,7 @@
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
         var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
         var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode'), panel = dialog.querySelector('.mx-panel');
+        var mixerButton = dialog.querySelector('.mx-mixer'), mixing = false;
         stage.dataset.panel = panel.value;
         panel.onchange = function () { stage.dataset.panel = panel.value; };
         var zoom = dialog.querySelector('.mx-zoom'), span = 8, active = false;
@@ -1446,6 +1658,9 @@
             syncDisplay();
         };
         masterSelect.onchange = function () { cancelStarts(); follow(); syncDisplay(); };
+        var masterMeter = levelMeter(ctx, master, 'Master');
+        volume.parentNode.appendChild(masterMeter.bar);
+        var meterSlot = slot(masterMeter.bar, stage.querySelector('.mx-cross'));
         var crossSlot = slot(cross, stage.querySelector('.mx-cross'));
         var store = cueStore(function () { dialog.querySelector('aside').textContent = 'Cue storage unavailable. Changes may be temporary.'; });
         var smooth = dialog.querySelector('.mx-smooth');
@@ -1534,7 +1749,10 @@
         function deck(el, index) {
             var refs = Object.create(null);
             function get(name) { return refs[name] || (refs[name] = el.querySelector('.' + name)); }
-            var gain = ctx.createGain(), audio = deckAudio(ctx, gain, support), list = get('tracks');
+            var gain = faders[index], strip = channelStrip(ctx, gain);
+            var meter = levelMeter(ctx, strip.preFader, 'Deck ' + 'AB'[index] + ' pre-fader');
+            get('dj-level-label').appendChild(meter.bar);
+            var audio = deckAudio(ctx, strip.input, support), list = get('tracks');
             var pitch = get('pitch'), bpm = get('bpm'), seek = get('seek'), lock = get('lock');
             var play = get('play'), pads = el.querySelectorAll('.pad'), status = get('dj-deck-status');
             var key, marks, preview, bend = 0, taps = [], serial = 0, attempt = 0, clearing = false;
@@ -1542,9 +1760,10 @@
             var queued = null, exactRate = null;
             var field = el.querySelector('fieldset');
             var host = stage.querySelector(index ? '.mx-B' : '.mx-A');
+            var bank = equalizer(host, 'AB'[index], strip, releases, mixerButton);
             var painter = scopePainter(host.querySelector('.mx-scope'), index, audio, smooth, clockGuard);
             var remaining = host.querySelector('.mx-left'), elapsed = host.querySelector('.mx-clock');
-            var transfers = [];
+            var transfers = [slot(meter.bar, host.querySelector('.mx-load'))];
             function moveTo(destination, names) {
                 var target = host.querySelector('.mx-' + destination);
                 names.split(' ').forEach(function (name) {
@@ -2480,12 +2699,16 @@
             function layout() {
                 cancelSeek(); painter.cancel();
                 transfers.forEach(function (transfer) { transfer(active); });
+                if (mixing) {
+                    bank.appendChild(get('dj-level-label'));
+                    bank.appendChild(meter.bar);
+                }
                 rate();
                 get('set').textContent = active ? 'SET' : 'Set CUE';
                 render();
             }
             render(); rate();
-            return {follow: trackMaster, releaseLock: releaseLock, cancelStart: cancelStart,
+            return {meter: meter, follow: trackMaster, releaseLock: releaseLock, cancelStart: cancelStart,
                 bending: function () { return bend !== 0; }, snapshot: snapshot, layout: layout, cancelSeek: cancelSeek, cancelMotion: painter.cancel, running: running, report: report, position: position,
                 pcmRunning: function () { return audio.mode === 'pcm' && running(); },
                 samplePlayback: samplePlayback, resetProbe: probe.interrupt,
@@ -2513,12 +2736,23 @@
                     window.removeEventListener('pointerup', rangeUp);
                     window.removeEventListener('pointercancel', rangeCancel);
                     cancelSeek(); painter.cancel(); ++serial; abortScan();
-                    stop(); resetLoop(); audio.destroy(); gain.disconnect(); }};
+                    stop(); resetLoop(); audio.destroy(); meter.destroy(); strip.destroy(); gain.disconnect(); }};
         }
         decks = Array.prototype.map.call(dialog.querySelectorAll('section'), deck);
         // Opening DJ is a user gesture. Start the optional module here; if
         // initialization fails, unlocked PCM remains available immediately.
         support.initialize();
+        var idleMeters = false;
+        var meterTimer = setInterval(function () {
+            if (closed || document.hidden) { return; }
+            var a = decks[0].running(), b = decks[1].running();
+            if (!a && !b && idleMeters) { return; }
+            var now = performance.now();
+            decks[0].meter.update(now, a);
+            decks[1].meter.update(now, b);
+            masterMeter.update(now, a || b);
+            idleMeters = !a && !b;
+        }, 40);
         var probeTick = 0, probeTimer = setInterval(function () {
             if (closed || document.hidden) { return; }
             if (pcmActive()) { clockGuard.sample(performance.now()); }
@@ -2532,16 +2766,21 @@
         cross.oninput = volume.oninput = mix;
         mix();
         function releaseAll() { decks.forEach(function (d) { d.cancelSeek(); }); releases.forEach(function (release) { release(); }); }
-        function showMix(enabled) {
+        function showMix(enabled, mixerView) {
             releaseAll();
             active = enabled;
+            mixing = active && !!mixerView;
+            stage.classList.toggle('mx-console', mixing);
+            mixerButton.textContent = mixing ? 'Mix' : 'Mixer';
+            mixerButton.title = mixing ? 'Switch to Mix' : 'Switch to Mixer';
             clockLoop.stop();
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
-            zoom.hidden = panel.hidden = !active;
+            panel.hidden = !active || mixing;
+            zoom.hidden = !active;
             iconState(mode, active ? 'sliders' : 'compact-disc', active ? 'Switch to Controls' : 'Switch to Mix',
                 active ? 'Controls' : 'Mix');
-            crossSlot(active);
+            crossSlot(active); meterSlot(active);
             monitorSlot(active);
             decks.forEach(function (d) { d.layout(); });
             dialog.scrollTop = 0;
@@ -2550,6 +2789,7 @@
             else { decks.forEach(function (d) { d.measure(); }); }
         }
         mode.onclick = function () { showMix(!active); };
+        mixerButton.onclick = function () { showMix(true, !mixing); };
         zoom.onclick = function () {
             span = span === 8 ? 4 : span === 4 ? 16 : 8;
             zoom.textContent = span + ' s';
@@ -2569,6 +2809,7 @@
         window.addEventListener('blur', releaseAll);
         function cleanup() {
             cancelStarts(); unlock(); closed = true; support.close();
+            clearInterval(meterTimer); masterMeter.destroy();
             clearInterval(probeTimer); clockGuard.close();
             clockLoop.stop();
             if (observer) { observer.disconnect(); }

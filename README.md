@@ -1,10 +1,10 @@
 # Jamstash
 
-Stream music from your Subsonic or Airsonic server in a browser. Build a queue, export playlists or mix two tracks from the queue with **DJ Mode 0.2.17**.
+Stream music from your Subsonic or Airsonic server in a browser. Build a queue, export playlists or mix two tracks from the queue with **DJ Mode 0.2.18-r2**.
 
 This fork adds a responsive player, an installable web app and two DJ decks to the [original Jamstash project](https://github.com/tsquillario/Jamstash).
 
-[Quick start](#quick-start) · [Playlists](#playlists) · [DJ Mode](#dj-mode) · [Build and test](#build-and-test) · [日本語のDJ操作ガイド](docs/DJ-0.2.17.ja.md)
+[Quick start](#quick-start) · [Playlists](#playlists) · [DJ Mode](#dj-mode) · [Build and test](#build-and-test) · [Mixer & EQ 操作ガイド](docs/DJ-0.2.18.ja.md)
 
 ![DJ Mix with the two waveforms aligned at 120 BPM and Deck B locked to Deck A](docs/screenshots/mix.png)
 
@@ -57,6 +57,16 @@ The two decks share the regular player's queue. **Mix** puts waveforms, transpor
 | --- | --- | --- |
 | ![Compact library with Browse, Queue, DJ and the player visible](docs/screenshots/mobile.png) | ![Deck A looping four beats, with the loop highlighted in green](docs/screenshots/loop.png) | ![Deck B following Deck A with Beat Sync and LOCK on](docs/screenshots/sync.png) |
 
+### Mixer and EQ
+
+Open **Mixer** from **Mix** or **Controls**. Drag a knob up or down to adjust **Gain**, **High**, **Mid**, **Low** or **Filter**. Drag Filter down for low-pass or up for high-pass. Tap the label under a knob to reset it. The vertical faders adjust deck levels. Switch back with **Mix** or the **Controls** icon. Settings stay in effect until you close DJ Mode.
+
+Tap **KILL LO**, **MID** or **HI** below either deck to cut that band. An active switch turns red with a white underline. Tap again to restore the band at its current EQ setting. All three switches together mute that deck. A red line on the Mix/Mixer button indicates that at least one band is cut.
+
+![Mixer with the lows cut on Deck A and the highs cut on Deck B](docs/screenshots/eq-mix.png)
+
+The meters beside the vertical faders (below the track selectors in Mix) show the signal after EQ and before the deck level and crossfader. The bar below the crossfader shows the master output. A red peak indicator warns that the signal reached full scale. Reduce Gain or the boosted bands if the deck peaks, or lower the master volume if only the mix peaks.
+
 ### Mix two tracks
 
 1. Queue at least two tracks, select **DJ**, then choose a track and press **Load** on each deck. Wait for BPM and waveform analysis.
@@ -87,7 +97,7 @@ The phase meter shows how far the follower is ahead (+) or behind (−). **ADJ**
 
 [Advanced Sync 操作手順](docs/DJ-0.2.17.ja.md) · [Beat Sync](docs/DJ-0.2.16.ja.md) · [コンパクトメニュー](docs/Compact-Menu.ja.md)
 
-Screenshots show the 0.2.17 build running in Chromium with a local test server, fictional track names and synthetic test signals. The portrait views use a 375 × 667 viewport. DJ Mode 0.2.17 was also checked on desktop Firefox and iOS Safari.
+Screenshots show DJ Mode 0.2.17 and the 0.2.18-r2 mixer running in Chromium with a local test server, fictional track names and synthetic test signals. The portrait views use a 375 × 667 viewport. DJ Mode 0.2.17 was also checked on desktop Firefox and iOS Safari.
 
 ## Build and test
 
