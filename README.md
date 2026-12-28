@@ -47,7 +47,9 @@ Open **Library → Playlists**, then choose a saved playlist. If you changed the
 
 **Export** preserves order and duplicate entries. It writes file paths, so the receiving player must have access to the music at those paths. Keep the API paths or specify a Linux/macOS, Windows drive or UNC root. Set defaults under **Settings → Playlist Export**, including whether to include `#EXTINF` metadata.
 
-**Download audio** uses the Subsonic REST API to fetch each track and builds ZIP files in the browser. For large playlists, save each archive before selecting **Prepare next ZIP**.
+**Download audio** creates one ZIP containing the original tracks and a UTF-8 M3U8 playlist in playback order. Extract everything together. The M3U8 uses only the numbered filenames in the ZIP and ignores **Music library root**. Standalone **Export** retains its path settings. The archive must be smaller than 4 GiB (ZIP32, up to 65,533 tracks). Available browser memory and storage may impose lower limits.
+
+Choose **Settings → Language → English** (default) or **日本語**, then **Save** to remember the choice in this browser.
 
 ## DJ Mode
 

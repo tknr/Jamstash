@@ -32,6 +32,7 @@ angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'ja
     });
     $scope.reset = function () {
         persistence.deleteSettings();
+        globals.settings.Language = 'en';
         globals.settings.PlaylistExport = playlistExporter.preferences();
         $scope.loadSettings();
         $scope.exportPreferences = playlistExporter.preferences(globals.settings.PlaylistExport);
