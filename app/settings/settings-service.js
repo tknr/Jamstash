@@ -51,6 +51,7 @@ angular.module('jamstash.settings.service', ['jamstash.playlist.export'])
         SaveTrackPosition: false,
         ForceFlash: false,
         Theme: "Default",
+        Language: "en",
         DefaultLibraryLayout: this.Layouts[0],
         DefaultSearchType: this.SearchTypes[0].id,
         DefaultAlbumSort: this.AlbumSorts[0],

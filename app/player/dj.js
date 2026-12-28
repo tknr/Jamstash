@@ -1559,7 +1559,10 @@
         return group;
     }
 
-    function mixer(dialog, player, settings, ctx) {
+    function mixer(dialog, player, settings, ctx, tr) {
+        function translatedIcon(button, name, label, caption) {
+            iconState(button, name, tr(label), tr(caption));
+        }
         var master = ctx.createGain(), decks = [], releases = [], closed = false;
         var faders = [ctx.createGain(), ctx.createGain()];
         master.connect(ctx.destination);
@@ -1592,6 +1595,19 @@
             '<span class="mx-stat-a"></span><span class="mx-stat-b"></span></div><main>' + deckHTML('A') + deckHTML('B') +
             '</main><footer><label>A <input aria-label="Crossfader" class="cross" type="range" value="50"> B</label>' +
             '<label>Master <input type="range" class="master" value="70"></label></footer>';
+        // Only the fixed controls exist here. Queue metadata is populated later.
+        if (settings.Language === 'ja') {
+            var walker = document.createTreeWalker(dialog, 4), node;
+            while ((node = walker.nextNode())) {
+                var key = node.nodeValue.trim();
+                if (key && tr(key) !== key) { node.nodeValue = node.nodeValue.replace(key, tr(key)); }
+            }
+            dialog.querySelectorAll('[title], [aria-label]').forEach(function (control) {
+                ['title', 'aria-label'].forEach(function (attr) {
+                    if (control.hasAttribute(attr)) { control.setAttribute(attr, tr(control.getAttribute(attr))); }
+                });
+            });
+        }
         var cross = dialog.querySelector('.cross'), volume = dialog.querySelector('.master');
         var stage = dialog.querySelector('.mx-stage'), mode = dialog.querySelector('.mx-mode'), panel = dialog.querySelector('.mx-panel');
         var mixerButton = dialog.querySelector('.mx-mixer'), mixing = false;
@@ -1806,7 +1822,7 @@
             });
             list.selectedIndex = Math.min(index, list.length - 1);
             get('load').disabled = !list.length;
-            if (!list.length) { status.textContent = 'Add songs to Queue first.'; }
+            if (!list.length) { status.textContent = tr('Add songs to Queue first.'); }
 
             var nativeLock = true, pcmLock = false, engineSelect = get('dj-engine');
             function engineStatus() {
@@ -1825,7 +1841,7 @@
             }
             audio.onlockerror = function () {
                 pcmLock = false; engineStatus();
-                status.textContent = 'Key lock failed. Playing unlocked.';
+                status.textContent = tr('Key lock failed. Playing unlocked.');
             };
             engineStatus();
             var wave = get('dj-wave'), canvas = get('dj-peaks'), needle = get('dj-needle');
@@ -2075,7 +2091,7 @@
                 if (enable) {
                     try {
                         if (!audio.setLoop(range)) { throw Error('Loop unavailable'); }
-                    } catch (_) { status.textContent = 'Loop unavailable.'; return false; }
+                    } catch (_) { status.textContent = tr('Loop unavailable.'); return false; }
                     loopRange = audio.loopRange; loopActive = true;
                 } else { loopRange = range; }
                 loopIn = null; status.textContent = ''; redrawLoop(); updateTime(); return true;
@@ -2108,7 +2124,7 @@
                     }
                 };
             });
-            audio.onlooperror = function () { loopActive = false; redrawLoop(); status.textContent = 'Native loop unavailable.'; };
+            audio.onlooperror = function () { loopActive = false; redrawLoop(); status.textContent = tr('Native loop unavailable.'); };
             function cuePosition(time) {
                 var t = quantize && marks && gridApi.snap(marks.grid, time, audio.duration);
                 return typeof t === 'number' ? t : time;
@@ -2219,7 +2235,7 @@
             };
             function finishScan() {
                 cancelScan = null;
-                iconState(scan, 'arrows-rotate', 'Rescan', 'Rescan');
+                translatedIcon(scan, 'arrows-rotate', 'Rescan', 'Rescan');
             }
             function abortScan() {
                 if (cancelScan) { cancelScan(); }
@@ -2240,11 +2256,11 @@
                 if (!force && defer.checked && decks.some(function (d) { return d.running(); })) {
                     deferred = true;
                     info.textContent = 'Deferred until pause';
-                    iconState(scan, 'arrows-rotate', 'Scan now', 'Scan now');
+                    translatedIcon(scan, 'arrows-rotate', 'Scan now', 'Scan now');
                     return;
                 }
                 deferred = false;
-                iconState(scan, 'xmark', 'Cancel scan', 'Cancel');
+                translatedIcon(scan, 'xmark', 'Cancel scan', 'Cancel');
                 info.textContent = 'Queued…';
                 cancelScan = window.JamstashAnalyse(audio.analysisSrc, seconds, function (message) {
                     if (token === serial && info.textContent !== message) { info.textContent = message; }
@@ -2304,7 +2320,7 @@
                 get('dj-double').disabled = !scaleBpm(2);
                 var value = Number(pitch.value);
                 try { setAudioRate(true); }
-                catch (_) { status.textContent = 'Speed change unavailable'; }
+                catch (_) { status.textContent = tr('Speed change unavailable'); }
                 get('percent').textContent = (value + bend > 0 ? '+' : '') + (value + bend).toFixed(2) + '%';
                 get('tempo').textContent = (active ? '' : 'Now ') + (tempo() > 0 ? tempo().toFixed(2) : '—') + (active ? '' : ' BPM');
             }
@@ -2327,7 +2343,7 @@
                 get('load').disabled = !list.length || running();
                 updateTime();
                 var label = queued ? 'Cancel start' : preview || audio.paused ? 'Play' : 'Pause';
-                iconState(play, label === 'Play' ? 'play' : 'pause', label + (index ? ' B' : ' A'), label);
+                translatedIcon(play, label === 'Play' ? 'play' : 'pause', label + (index ? ' B' : ' A'), label);
             }
             function drawMarks() {
                 flags();
@@ -2372,7 +2388,7 @@
                 }
                 var nativeStart = audio.mode !== 'pcm';
                 finishQueue();
-                if (nativeStart) { audio.play().catch(function () { stop(); status.textContent = 'Playback failed.'; }); }
+                if (nativeStart) { audio.play().catch(function () { stop(); status.textContent = tr('Playback failed.'); }); }
                 render(); clockLoop.wake(); syncDisplay();
             }
             startMode.onchange = cancelStart;
@@ -2384,7 +2400,7 @@
                     if (m >= 0 && m !== index && decks[m].running()) {
                         var now = ctx.currentTime, ref = decks[m].snapshot(now);
                         var delay = ref && !ref.busy ? gridApi.startDelay(ref, Number(startMode.value)) : null;
-                        if (delay == null) { preview = false; status.textContent = 'No master boundary available.'; return; }
+                        if (delay == null) { preview = false; status.textContent = tr('No master boundary available.'); return; }
                         queued = {at: now + delay};
                         play.classList.add('dj-queued');
                         stateText.textContent = 'WAIT';
@@ -2399,7 +2415,7 @@
                 function fail() {
                     if (request !== attempt || closed) { return; }
                     stop();
-                    status.textContent = 'Playback failed. Check stream / CORS and tap Play.';
+                    status.textContent = tr('Playback failed. Check stream / CORS and tap Play.');
                 }
                 try {
                     if (audio.mode === 'pcm') {
@@ -2426,21 +2442,21 @@
                     return true;
                 } catch (_) {
                     if (audio.paused) { wanted = false; render(); }
-                    status.textContent = 'Seek unavailable. Check stream range support.'; return false;
+                    status.textContent = tr('Seek unavailable. Check stream range support.'); return false;
                 }
             }
             get('load').onclick = function () {
                 var song = tracks[list.selectedIndex];
-                if (!song || !song.url) { status.textContent = 'No stream URL.'; return; }
-                if (!audio.paused) { status.textContent = 'Pause before loading.'; return; }
+                if (!song || !song.url) { status.textContent = tr('No stream URL.'); return; }
+                if (!audio.paused) { status.textContent = tr('Pause before loading.'); return; }
                 // Only replace this paused deck. Its old PCM reservation is
                 // released on clear; the other source stays connected.
                 var url;
                 try { url = new URL(song.url, document.baseURI); }
-                catch (_) { status.textContent = 'Invalid stream URL.'; return; }
-                if (!/^https?:$/.test(url.protocol)) { status.textContent = 'HTTP(S) stream required.'; return; }
+                catch (_) { status.textContent = tr('Invalid stream URL.'); return; }
+                if (!/^https?:$/.test(url.protocol)) { status.textContent = tr('HTTP(S) stream required.'); return; }
                 if (location.protocol === 'https:' && url.protocol === 'http:') {
-                    status.textContent = 'HTTPS stream required.'; return;
+                    status.textContent = tr('HTTPS stream required.'); return;
                 }
                 cancelSeek();
                 cancelStarts(); unlock();
@@ -2458,7 +2474,7 @@
                 disable(true);
                 key = JSON.stringify([url.origin, url.pathname, settings.Username, song.id]);
                 get('titleLine').textContent = list.options[list.selectedIndex].text;
-                status.textContent = 'Loading…';
+                status.textContent = tr('Loading…');
                 taps = []; clearing = false; pitch.value = 0; bend = 0;
                 marks = null; flags(); syncSeekAccess(0);
                 if (/^pcm/.test(engineSelect.value) && !decks.some(function (d) { return d.running(); })) {
@@ -2491,7 +2507,7 @@
             audio.onready = audio.onloadedmetadata = ready;
             audio.onretrying = function () {
                 cancelSeek(); abortScan(); requested = false; disable(true);
-                status.textContent = 'Retrying native preload…';
+                status.textContent = tr('Retrying native preload…');
             };
             audio.onerror = function () {
                 if (closed || !audio.error) { return; }
@@ -2518,7 +2534,7 @@
             audio.onseeking = function () { probe.interrupt(); position(); };
             audio.onwaiting = function () {
                 if (!waiting && running() && !audio.seeking && audio.currentTime > 0) { waits++; }
-                painter.waiting = waiting = true; position(); status.textContent = 'Buffering…';
+                painter.waiting = waiting = true; position(); status.textContent = tr('Buffering…');
             };
             audio.onplaying = audio.onseeked = function () {
                 painter.waiting = waiting = false; status.textContent = ''; updateTime(); position();
@@ -2601,20 +2617,20 @@
             }
             function beatSync() {
                 var m = masterIndex(), at = ctx.currentTime;
-                if (m === index) { status.textContent = 'Master deck. Sync the other deck.'; return; }
+                if (m === index) { status.textContent = tr('Master deck. Sync the other deck.'); return; }
                 var ref = m < 0 ? null : decks[m].snapshot(at), follower = snapshot(at);
-                if (!ref || !follower) { status.textContent = 'Play both decks with Beat Grids.'; return; }
-                if (ref.busy || follower.busy) { status.textContent = 'Finish Bend or seek first.'; return; }
+                if (!ref || !follower) { status.textContent = tr('Play both decks with Beat Grids.'); return; }
+                if (ref.busy || follower.busy) { status.textContent = tr('Finish Bend or seek first.'); return; }
                 if (barMode && ref.grid.beatsPerBar !== follower.grid.beatsPerBar) {
-                    status.textContent = 'Bar meters differ.'; return;
+                    status.textContent = tr('Bar meters differ.'); return;
                 }
                 var plan = gridApi.syncPlan(ref, follower, barMode);
-                if (!plan) { status.textContent = 'No matching beat in range.'; return; }
-                if (Math.abs(plan.pitch) > Number(pitch.max) + 0.00001) { status.textContent = 'Outside pitch range.'; return; }
+                if (!plan) { status.textContent = tr('No matching beat in range.'); return; }
+                if (Math.abs(plan.pitch) > Number(pitch.max) + 0.00001) { status.textContent = tr('Outside pitch range.'); return; }
                 var previous = pitch.value;
                 pitch.value = plan.pitch.toFixed(2);
                 try { setAudioRate(false); }
-                catch (_) { pitch.value = previous; status.textContent = 'Speed change unavailable'; return; }
+                catch (_) { pitch.value = previous; status.textContent = tr('Speed change unavailable'); return; }
                 status.textContent = '';
                 if (Math.abs(plan.time - follower.time) >= 0.001 && !jump(plan.time, true, at)) {
                     pitch.value = previous; rate(); return;
@@ -2639,7 +2655,7 @@
                 var base = beatMode ? ref.grid.bpm * ref.rate / mine.grid.bpm : masterDeck.tempo() / Number(bpm.value);
                 var range = Number(pitch.max) / 100;
                 if ((beatMode && !diff) || !(base > 0) || Math.abs(base - 1) > range + 1e-7) {
-                    unlock(); status.textContent = 'Check BPM, meter or pitch range.'; return;
+                    unlock(); status.textContent = tr('Check BPM, meter or pitch range.'); return;
                 }
                 var delta = diff ? gridApi.correction(diff.ms) : 0;
                 var speed = Math.min(1 + range, Math.max(1 - range, base * (1 + delta)));
@@ -2654,7 +2670,7 @@
             followButton.onclick = function () {
                 if (followerIndex === index) { unlock(); return; }
                 if (masterIndex() !== 1-index || !running() || !decks[1-index].running()) {
-                    status.textContent = 'Lock the playing follower.'; return;
+                    status.textContent = tr('Lock the playing follower.'); return;
                 }
                 status.textContent = '';
                 if (beatMode && !beatSync()) { return; }
@@ -2671,9 +2687,9 @@
                 if (followerIndex === index) { exactRate = null; }
                 if (beatMode) { beatSync(); follow(); return; }
                 var other = decks[1 - index].tempo();
-                if (!(other > 0 && Number(bpm.value) > 0)) { status.textContent = 'Set BPM on both decks.'; return; }
+                if (!(other > 0 && Number(bpm.value) > 0)) { status.textContent = tr('Set BPM on both decks.'); return; }
                 var target = (other / Number(bpm.value) - 1) * 100;
-                if (Math.abs(target) > Number(pitch.max) + 0.00001) { status.textContent = 'Outside pitch range.'; return; }
+                if (Math.abs(target) > Number(pitch.max) + 0.00001) { status.textContent = tr('Outside pitch range.'); return; }
                 status.textContent = '';
                 pitch.value = target.toFixed(2); rate();
             };
@@ -2772,14 +2788,14 @@
             active = enabled;
             mixing = active && !!mixerView;
             stage.classList.toggle('mx-console', mixing);
-            iconState(mixerButton, mixing ? 'record-vinyl' : 'sliders', mixing ? 'Switch to Mix' : 'Switch to Mixer',
+            translatedIcon(mixerButton, mixing ? 'record-vinyl' : 'sliders', mixing ? 'Switch to Mix' : 'Switch to Mixer',
                 mixing ? 'Mix' : 'Mixer');
             clockLoop.stop();
             dialog.classList.toggle('mx-open', active);
             stage.hidden = !active;
             panel.hidden = !active || mixing;
             zoom.hidden = !active;
-            iconState(mode, active ? 'gear' : 'record-vinyl', active ? 'Switch to Controls' : 'Switch to Mix',
+            translatedIcon(mode, active ? 'gear' : 'record-vinyl', active ? 'Switch to Controls' : 'Switch to Mix',
                 active ? 'Controls' : 'Mix');
             crossSlot(active); meterSlot(active);
             monitorSlot(active);
@@ -2839,19 +2855,22 @@
                 scope.$evalAsync();
             }
             function open() {
-                if (globals.settings.Jukebox) { window.alert('Disable Jukebox Mode before opening DJ.'); return; }
-                if (!dialog.showModal || !window.AudioContext) { window.alert('DJ requires a modern Web Audio browser.'); return; }
+                // The standalone DJ directive also runs without the JamStash language module.
+                var tr = (scope.$root && scope.$root.tr) || function (key) { return key; };
+                dialog.setAttribute('aria-label', tr('DJ Mode'));
+                if (globals.settings.Jukebox) { window.alert(tr('Disable Jukebox Mode before opening DJ.')); return; }
+                if (!dialog.showModal || !window.AudioContext) { window.alert(tr('DJ requires a modern Web Audio browser.')); return; }
                 try {
                     try { ctx = new AudioContext({latencyHint: 'interactive'}); }
                     catch (_) { ctx = new AudioContext(); }
                     if (player.onPlaybackCommand) { player.onPlaybackCommand('pause'); }
                     player.djActive = true;
-                    destroy = mixer(dialog, player, globals.settings, ctx);
+                    destroy = mixer(dialog, player, globals.settings, ctx, tr);
                     dialog.querySelector('.mx-exit').onclick = function () { dialog.close(); };
                     dialog.showModal();
                     // Measure after opening, including engines without ResizeObserver.
                     destroy.measure();
-                } catch (_) { close(); window.alert('Could not start DJ audio.'); }
+                } catch (_) { close(); window.alert(tr('Could not start DJ audio.')); }
             }
             dialog.onclose = close;
             element.on('click', open);

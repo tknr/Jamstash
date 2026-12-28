@@ -1,6 +1,6 @@
 <div class="breadcrumbs">
     <div class="breadcrumb">
-        <a ng-click="toggleArtists()" title="Toggle Artists">Artists</a>
+        <a ng-click="toggleArtists()" title="{{$root.tr('Toggle Artists')}}">{{$root.tr('Artists')}}</a>
     </div>
     <div class="breadcrumb" ng-repeat="item in vm.getBreadcrumbs()">
         <a ng-click="vm.displaySongs(item)">{{item.name}}</a>

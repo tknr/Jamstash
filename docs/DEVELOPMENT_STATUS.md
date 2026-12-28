@@ -1,7 +1,15 @@
 # Jamstash Development Status
 
-更新基準: 2026-12-27（JST）。新しいリリース・実機確認・仕様変更時に更新する。
+更新基準: 2026-12-28（JST）。新しいリリース・実機確認・仕様変更時に更新する。
 固定的な開発環境・方針は [AI_CONTEXT.md](AI_CONTEXT.md) と [../AGENTS.md](../AGENTS.md)。
+
+## 0.2.18-r3 ベースの ZIP・表示言語対応
+
+- Download audio は相対パスの M3U8 を含む単一 ZIP。単独 Export の設定は維持。
+- Settings → Language で English（既定）と日本語を選択。DJ の一部の診断表示は英語。
+- 追加テストは `node tools/playlist-audio-test.js` と `node tools/language-test.js`。ブラウザ別の追加試験はビルド後に `python tools/playlist-language-smoke.py --browser firefox`（webkit、chromium も同様、各対象の仮想環境で実行）。
+- 2026-12-28 に Firefox 162.0.1、WebKit 27.2、Chromium 159.0.8154.6 で設定保存、DJ 日本語表示、ダウンロードと ZIP 内 M3U8 の照合に合格。REST はテスト用応答を使用。
+- `./run_dj_beatgrid_release.sh` と `./run_dj_engine_smoke.sh --headless` に合格。WebKit の単体試験では停止時計の復旧回数が一度不一致となり、同条件の再試験と通し試験で合格。iPhone 実機は未確認。
 
 ## 実機確認済みベース
 

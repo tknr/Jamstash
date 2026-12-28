@@ -25,7 +25,9 @@ GitHub Pages の場合は `dist/` を既存公開パスに配置します。Jams
 - jPlayer による再生処理を単一 HTMLAudioElement へ変更。再生・一時停止、シーク、音量（対応ブラウザー）、リピート、キュー、自動曲送り、30% scrobble、任意の再生位置保存、Media Session API、Audio Session API の条件付き利用を実装。サーバーの音声デコード失敗時は Subsonic ストリームのみ一度 MP3 形式を要求します。Flash 設定は UI から削除しました。旧 vendor バンドルには未使用の jPlayer が残っています。
 - PWA: `manifest.webmanifest`、Apple touch icon、静的アセット限定の Service Worker。REST レスポンス、認証付き URL、楽曲、カバー画像の API レスポンスは SW に保存しません。HTTPS で Safari の共有メニューから「ホーム画面に追加」を利用できます。
 - プレイリスト Export: Airsonic Web UI へのリダイレクトを廃止。既存 subsonicRequest で `getPlaylist.view` の生の API 応答を取得し、`path` が欠落した曲に限って `getSong.view` を呼びます。曲順、重複、日本語を保持。M3U8/M3U（両方 UTF-8）、#EXTINF の有無、相対パスそのまま／Linux・macOS ルート／Windows ドライブ・UNC ルートを選択できます。ファイル生成はクライアントのみ。API 取得後、Save file を明示的に押すと Blob と download 属性で保存します。Web Share API が利用できる場合は Share file も表示します。
-- 既存の `Download audio` は楽曲アーカイブのダウンロード（Airsonic Web UI）であり、今回の playlist Export と区別するためラベルを変更しました。今回はその処理の置き換えは行っていません。
+- 「Download audio」は原音と UTF-8 の M3U8 を1つの ZIP に保存します。全ファイルを同じ場所に展開してください。M3U8 は収録順の連番付きファイル名だけを参照します。「Music library root」は単独の「Export」で使用します。
+- ZIP32 の上限はアーカイブ全体で 4 GiB 未満、最大 65,533 曲です。メモリや空き容量によっては、より小さい ZIP でも保存できない場合があります。
+- 「Settings → Language」で English（初期値）または日本語を選択し、「Save／保存」でブラウザに記録します。
 
 ## プレイリストエクスポート手順
 

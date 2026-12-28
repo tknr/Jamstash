@@ -3,7 +3,8 @@
     'use strict';
 
     // ZIP32, STORE method. Keep audio as Blob parts; compute CRC in small slices.
-    var target = 128 * 1024 * 1024;
+    var limit = 0xffffffff;
+    var tooLarge = 'Playlist exceeds ZIP32 limits. Use a smaller playlist.';
     var crcTable = new Uint32Array(256);
     for (var i = 0; i < 256; i++) {
         var value = i;
@@ -73,7 +74,7 @@
 
     function download(base, params, id, update) {
         var aborter = new AbortController(), signal = aborter.signal;
-        var tracks, stem, start = 0, state = {busy: true, message: 'Reading playlist…'};
+        var tracks, stem, state = {busy: true, message: 'Reading playlist…'};
         function request(method, key) {
             return fetch(base + '/' + method + '.view?' + params + '&id=' + encodeURIComponent(key), {
                 signal: signal, redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer'
@@ -89,7 +90,7 @@
         function failed(err) {
             if (signal.aborted) { return; }
             state.busy = false;
-            state.canRetry = !!(tracks && tracks.length);
+            state.canRetry = !!(tracks && tracks.length && err.safeMessage !== tooLarge);
             state.error = err.safeMessage || 'Download failed. Check connection and download permission.';
             update();
         }
@@ -108,7 +109,7 @@
                     problem('Expected audio. Check your login and download permission.');
                 }
                 return r.blob().then(function (blob) {
-                    if (!blob.size || blob.size >= 0xffffffff - target - 33554432) { problem('Empty or oversized track.'); }
+                    if (!blob.size) { problem('Empty or oversized track.'); }
                     return blob.slice(0, 256).text().then(function (head) {
                         if (/^\s*(?:<(?:!doctype|html|\?xml|subsonic-response)|\{\s*"subsonic-response")/i.test(head)) { problem('Server returned an error instead of audio.'); }
                         return blob;
@@ -117,35 +118,48 @@
             });
         }
         function pack() {
-            var parts = [], directory = [], offset = 0, index = start;
+            var parts = [], directory = [], offset = 0, index = 0;
+            var encoder = new TextEncoder(), names = tracks.map(function (track, n) {
+                return trackName(track || {}, n + 1);
+            });
+            var playlist = new Blob(['#EXTM3U\r\n', names.join('\r\n'), '\r\n']);
+            var playlistName = stem + '.m3u8';
             state.busy = true; state.canRetry = false; state.error = ''; state.zip = null;
+            // Reserve both headers, the playlist and the end record before fetching audio.
+            var total = 22 + playlist.size + names.concat(playlistName).reduce(function (sum, name) {
+                return sum + 76 + 2 * encoder.encode(name).length;
+            }, 0);
+            function append(name, blob) {
+                var bytes = encoder.encode(name);
+                return checksum(blob, signal).then(function (crc) {
+                    var local = header(bytes, blob.size, crc);
+                    directory.push(header(bytes, blob.size, crc, offset));
+                    parts.push(local, blob);
+                    offset += local.length + blob.size;
+                });
+            }
             function next() {
                 if (signal.aborted) { return; }
-                var track = tracks[index];
-                if (index === tracks.length || directory.length >= 65534 ||
-                    (directory.length && (offset >= target || offset + Number(track && track.size) > target))) {
-                    state.zip = finish(parts, directory, offset);
-                    state.more = index < tracks.length;
-                    var range = (start + 1) + '-' + index;
-                    state.filename = stem + (start || state.more ? ' (' + range + ')' : '') + '.zip';
-                    state.message = 'Tracks ' + range + ' of ' + tracks.length + ' · ' +
-                        (state.zip.size / 1048576).toFixed(1) + ' MiB';
-                    start = index; state.busy = false;
-                    update(); return;
+                if (index === tracks.length) {
+                    return append(playlistName, playlist).then(function () {
+                        if (signal.aborted) { return; }
+                        var zip = finish(parts, directory, offset);
+                        if (zip.size !== total) { problem('Cannot create ZIP. Use a smaller playlist.'); }
+                        state.zip = zip;
+                        state.filename = stem + '.zip';
+                        state.message = tracks.length + ' tracks · ' + (zip.size / 1048576).toFixed(1) + ' MiB';
+                        state.busy = false;
+                        update();
+                    });
                 }
-                state.message = 'Track ' + (index + 1) + ' / ' + tracks.length + ' · ' + (track && track.title || '');
+                var track = tracks[index];
+                state.message = (index + 1) + ' / ' + tracks.length + ' · ' + (track && track.title || '');
                 update();
                 return audio(track).then(function (blob) {
-                    return checksum(blob, signal).then(function (crc) {
-                        var name = new TextEncoder().encode(trackName(track, index + 1));
-                        var local = header(name, blob.size, crc);
-                        directory.push(header(name, blob.size, crc, offset));
-                        parts.push(local, blob);
-                        offset += local.length + blob.size;
-                        index++;
-                        return next();
-                    });
-                });
+                    total += blob.size;
+                    if (total >= limit) { problem(tooLarge); }
+                    return append(names[index++], blob);
+                }).then(next);
             }
             Promise.resolve().then(next).catch(failed);
         }
@@ -155,14 +169,11 @@
             var a = document.createElement('a'), url = URL.createObjectURL(state.zip);
             a.href = url; a.download = state.filename;
             document.body.appendChild(a);
-            try { a.click(); state.saved = true; }
+            try { a.click(); }
             finally { a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 30000); }
         };
         state.retry = function () {
             if (state.canRetry && !signal.aborted) { pack(); }
-        };
-        state.next = function () {
-            if (!state.busy && state.more && state.saved) { state.saved = false; pack(); }
         };
         request('getPlaylist', id).then(function (r) { return r.json(); }).then(function (data) {
             if (signal.aborted) { return; }
@@ -171,6 +182,11 @@
             var list = response.playlist;
             tracks = list.entry == null ? [] : [].concat(list.entry);
             if (!tracks.length) { problem('Playlist is empty.'); }
+            if (tracks.length + 1 >= 0xffff) { problem(tooLarge); }
+            if (list.songCount != null && Number(list.songCount) !== tracks.length) {
+                tracks = null;
+                problem('Incomplete playlist response. Refresh and try again.');
+            }
             stem = safe(list.name) || 'playlist';
             if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) { stem = 'playlist-' + stem; }
             pack();

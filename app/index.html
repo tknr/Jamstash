@@ -34,24 +34,24 @@
     <div id="container" ng-class="{'queue-open': layout.queueOpen, 'menu-collapsed': layout.menuOpen === false}">
         <div id="header">
             <div id="messages">
-                <span ng-attr-id="{{ 'msg_' + $index }}" class="message" ng-repeat="item in Messages track by $index" ng-bind-html="item"></span>
+                <span ng-attr-id="{{ 'msg_' + $index }}" class="message" ng-repeat="item in Messages track by $index" ng-bind-html="$root.tr(item)"></span>
             </div>
             <div id="loading" ng-show="loading.isLoading"></div>
-            <button type="button" id="menu-toggle" ng-click="toggleTopMenu()" aria-controls="nav" ng-attr-aria-expanded="{{layout.menuOpen}}" ng-attr-aria-label="{{layout.menuOpen ? 'Hide top menu and tools' : 'Show top menu and tools'}}">
-                Menu <span aria-hidden="true">{{layout.menuOpen ? '▴' : '▾'}}</span>
+            <button type="button" id="menu-toggle" ng-click="toggleTopMenu()" aria-controls="nav" ng-attr-aria-expanded="{{layout.menuOpen}}" ng-attr-aria-label="{{$root.tr(layout.menuOpen ? 'Hide top menu and tools' : 'Show top menu and tools')}}">
+                {{$root.tr('Menu')}} <span aria-hidden="true">{{layout.menuOpen ? '▴' : '▾'}}</span>
             </button>
             <a id="jslogo" title="Jamstash" class="showQueue" href="#/library"></a>
             <a id="sslogo" target="_blank" ng-show="settings.Server" ng-href="{{settings.Server}}" title="{{settings.Server}}"></a>
             <div id="globalactions">
-                <button type="button" ng-show="!isActive('/settings')" ng-click="toggleArtists()" aria-controls="left-component" ng-attr-aria-expanded="{{layout.artistsOpen}}">Browse</button>
-                <button type="button" ng-click="toggleQueue()" aria-controls="SideBar" ng-attr-aria-expanded="{{layout.queueOpen}}">Queue</button>
+                <button type="button" ng-show="!isActive('/settings')" ng-click="toggleArtists()" aria-controls="left-component" ng-attr-aria-expanded="{{layout.artistsOpen}}">{{$root.tr('Browse')}}</button>
+                <button type="button" ng-click="toggleQueue()" aria-controls="SideBar" ng-attr-aria-expanded="{{layout.queueOpen}}">{{$root.tr('Queue')}}</button>
                 <button type="button" dj-mode title="DJ Mode 0.2.18-r3" aria-haspopup="dialog">DJ</button>
             </div>
             <div id="nav">
                 <ul class="tabs">
-                    <li><a href="#/library" class="first" id="action_Library" title="Library" ng-class="{'active': isActive('/library')}"><img src="images/headphones_gd_16x14.png" /></a></li>
+                    <li><a href="#/library" class="first" id="action_Library" title="{{$root.tr('Library')}}" ng-class="{'active': isActive('/library')}"><img src="images/headphones_gd_16x14.png" /></a></li>
                     <li><a href="#/archive" id="action_Archive" class="" title="Archive.org - Live Music Archive" ng-class="{'active': isActive('/archive')}"><img src="images/archive_gd_16x16.png" /></a></li>
-                    <li><a href="#/settings" id="action_Settings" class="last" title="Settings" ng-class="{'active': isActive('/settings')}"><img src="images/cog_16x16.png" /></a></li>
+                    <li><a href="#/settings" id="action_Settings" class="last" title="{{$root.tr('Settings')}}" ng-class="{'active': isActive('/settings')}"><img src="images/cog_16x16.png" /></a></li>
                 </ul>
             </div>
         </div>
@@ -102,6 +102,7 @@
     <!-- our scripts -->
     <!-- build:js(app) scripts/scripts.min.js -->
     <script src="app.js"></script>
+    <script src="common/language.js"></script>
     <script src="pwa.js"></script>
     <script src="settings/settings.js"></script>
     <script src="settings/settings-service.js"></script>

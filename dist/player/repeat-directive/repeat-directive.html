@@ -1,19 +1,19 @@
 <a href="" class="icon-wrap" ng-click="cycleRepeat()">
-    <span title="Repeat the playing queue" ng-show="selectedValue === 'queue'">
+    <span title="{{$root.tr('Repeat the playing queue')}}" ng-show="selectedValue === 'queue'">
         <svg class="icon">
-            <title>Repeat the playing queue</title>
+            <title>{{$root.tr('Repeat the playing queue')}}</title>
             <use xlink:href="images/sprite/iconic.44fed91f.svg#loop" class="icon-loop-queue"></use>
         </svg>
     </span>
-    <span title="Repeat the current song" ng-show="selectedValue === 'song'">
+    <span title="{{$root.tr('Repeat the current song')}}" ng-show="selectedValue === 'song'">
         <svg class="icon">
-            <title>Repeat the current song</title>
+            <title>{{$root.tr('Repeat the current song')}}</title>
             <use xlink:href="images/sprite/jamstash-sprite.93e155f2.svg#loop-single" class="icon-loop-single"></use>
         </svg>
     </span>
-    <span title="Disable repeat" ng-show="selectedValue === 'none'">
+    <span title="{{$root.tr('Disable repeat')}}" ng-show="selectedValue === 'none'">
         <svg class="icon">
-            <title>Disable repeat</title>
+            <title>{{$root.tr('Disable repeat')}}</title>
             <use xlink:href="images/sprite/iconic.44fed91f.svg#loop" class="icon-loop-none"></use>
         </svg>
     </span>

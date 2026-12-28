@@ -31,7 +31,10 @@ const track=()=>new Promise(resolve=>{
     assert.equal(zip.readUInt32LE(14),0xcbf43926);
     assert(zip.includes(Buffer.from('001 - 夏.mp3')) && zip.includes(Buffer.from('002 - 夏.mp3')));
     assert(!zip.includes(Buffer.from('../')));
-    assert.equal(zip.readUInt16LE(zip.length-12),2);
+    assert.equal(zip.readUInt16LE(zip.length-12),3);
+    assert(zip.includes(Buffer.from('選曲.m3u8')));
+    assert(zip.includes(Buffer.from('#EXTM3U\r\n001 - 夏.mp3\r\n002 - 夏.mp3\r\n')));
+    if (process.env.TEST_ZIP) fs.writeFileSync(process.env.TEST_ZIP,zip);
     state.close(); assert(!state.zip);
     for(const bad of [()=>new Response('',{status:403}),()=>new Response('<html>login</html>'),
         ()=>new Response('{"subsonic-response":{"status":"failed"}}',{headers:{'Content-Type':'application/octet-stream'}}),
@@ -42,17 +45,24 @@ const track=()=>new Promise(resolve=>{
     }
     answer=()=>list([]); assert((await track()).error);
     answer=()=>calls.length===1?list([song,{...song,size:134217728}]):audio();
-    state=await track();assert(state.more && state.filename==='選曲 (1-1).zip');
-    answer=()=>new Response('denied',{status:403});
-    state.saved=true;state.next();
-    await new Promise(resolve=>setImmediate(resolve));
+    state=await track();assert(!state.more && state.filename==='選曲.zip' && calls.length===3);
+    answer=()=>calls.length===1?list(song):new Response('denied',{status:403});
+    state=await track();
     assert(state.canRetry && !state.zip);
     answer=audio;state.retry();
     await new Promise(resolve=>setImmediate(resolve));
-    assert(!state.more && state.filename==='選曲 (2-2).zip');
+    assert(state.zip && state.filename==='選曲.zip');
+    answer=()=>list(Array(65534).fill({id:1}));
+    state=await track();
+    assert(state.error.includes('ZIP32') && !state.canRetry && !state.zip);
+    answer=()=>calls.length===1?list(song):{status:200,headers:new Headers(),blob:async()=>({
+        size:0xffffffff-100,slice:()=>new Blob(['audio'])
+    })};
+    state=await track();
+    assert(state.error.includes('ZIP32') && !state.zip);
     let aborted=false;
     answer=(u,o)=>new Promise((res,rej)=>o.signal.addEventListener('abort',()=>{aborted=true;rej(Error('Cancelled'));}));
     state=download('https://example.test/rest','f=json','1',assert.fail);
     state.close();await new Promise(resolve=>setImmediate(resolve));assert(aborted && !state.zip);
-    console.log('Playlist audio: REST, CRC32, UTF-8, order, duplicates, errors, split and cancellation passed');
+    console.log('Playlist audio: REST, CRC32, UTF-8, order, duplicates, errors, single ZIP, M3U8, ZIP32 limits and cancellation passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});
