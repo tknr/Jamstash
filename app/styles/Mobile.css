@@ -169,6 +169,10 @@ ul.songlist .row .time { margin-left: auto; float: none; width: auto; flex: 0 0 
 /* On phones (including short landscape), keep the four primary buttons
    on their own row, so expanding never shifts the menu toggle. */
 @media (max-width: 767px), (max-width: 1024px) and (max-height: 500px) {
+  /* Give the query its own row and group the remaining controls below it. */
+  #tabLibrary #search { display: contents; }
+  #tabLibrary #search input#Search { order: -1; flex: 0 0 100%; width: 100%; margin: 0; }
+  #tabLibrary #SearchType { margin-left: auto; }
   #header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
   #menu-toggle { grid-row: 1; grid-column: 1; justify-self: start; }
   #globalactions { grid-row: 1; grid-column: 2 / 4; justify-self: end; }
