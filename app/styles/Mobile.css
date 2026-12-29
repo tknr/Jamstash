@@ -25,6 +25,19 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 .route-toolbar .actions, .route-toolbar .subactions, .route-toolbar .subactions > div.floatleft { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .route-toolbar .subactions > div.ng-hide { display: none !important; }
 .route-toolbar .actions a, .route-toolbar .subactions a.button, #search a.button { margin: 0; float: none; white-space: nowrap; }
+.route-toolbar .playlist-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 32px; padding: 0; color: inherit;
+  background: transparent; border: 1px solid #999; border-radius: 4px;
+}
+.route-toolbar .playlist-action svg { width: 18px; height: 18px; fill: currentColor; pointer-events: none; }
+.route-toolbar .playlist-action:hover, .route-toolbar .playlist-action:focus-visible { border-color: currentColor; background: rgba(128,128,128,.15); }
+@media (pointer: coarse) {
+  .route-toolbar .playlist-action { width: 44px; height: 44px; }
+}
+@media (max-width: 369px) {
+  .route-toolbar .playlist-actions > label { display: none; }
+}
 #search { display: flex; flex: 0 1 auto; gap: 4px; align-items: center; }
 #search input#Search { flex: 1 1 120px; min-width: 60px; width: 140px; }
 #search select { flex: 0 0 auto; }

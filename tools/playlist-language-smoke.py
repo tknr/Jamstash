@@ -60,7 +60,16 @@ def test(page, url):
         const scope = angular.element(el).scope();
         scope.$apply(() => { scope.selectedPlaylist = 'fixture'; });
     }""")
-    expect(button).to_have_text('音声をダウンロード')
+    for action, icon, label in [
+        ('ExportPlaylist', 'file-export', '選択したプレイリストを書き出す'),
+        ('DownloadPlaylist', 'download', '音声をダウンロード'),
+        ('DeletePlaylist', 'trash-can', '選択したプレイリストを削除'),
+        ('SavePlaylist', 'floppy-disk', 'プレイリストを保存'),
+        ('RemoveSongs', 'eraser', '選択曲をプレイリストから削除'),
+    ]:
+        control = page.locator('#action_' + action)
+        expect(control).to_have_accessible_name(label)
+        expect(control.locator(f'svg[data-icon="{icon}"]')).to_be_visible()
     button.click()
     with page.expect_download() as result:
         page.get_by_role('button', name='ZIP を保存').click()
