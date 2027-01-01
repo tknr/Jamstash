@@ -3,7 +3,7 @@ describe("Settings controller", function () {
     'use strict';
 
     var scope, $rootScope, $controller, $location, $q,
-        controllerParams, utils, persistence, mockGlobals, json, notifications, subsonic, deferred;
+        controllerParams, utils, persistence, mockGlobals, notifications, subsonic, deferred;
 
     beforeEach(function () {
         jasmine.addCustomEqualityTester(angular.equals);
@@ -25,7 +25,6 @@ describe("Settings controller", function () {
             "saveSettings",
             "deleteSettings"
         ]);
-        json = jasmine.createSpyObj("json", ["getChangeLog"]);
         notifications = jasmine.createSpyObj("notifications", ["requestPermissionIfRequired", "isSupported", "updateMessage"]);
 
 
@@ -49,7 +48,6 @@ describe("Settings controller", function () {
                 $location: $location,
                 utils: utils,
                 globals: mockGlobals,
-                json: json,
                 notifications: notifications,
                 persistence: persistence,
                 subsonic: subsonic

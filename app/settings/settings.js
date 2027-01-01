@@ -1,7 +1,7 @@
 angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'jamstash.persistence'])
 
-.controller('SettingsController', ['$rootScope', '$scope', '$location', 'utils', 'globals', 'json', 'notifications', 'persistence', 'subsonic', 'playlistExporter',
-    function ($rootScope, $scope, $location, utils, globals, json, notifications, persistence, subsonic, playlistExporter) {
+.controller('SettingsController', ['$rootScope', '$scope', '$location', 'utils', 'globals', 'notifications', 'persistence', 'subsonic', 'playlistExporter',
+    function ($rootScope, $scope, $location, utils, globals, notifications, persistence, subsonic, playlistExporter) {
     'use strict';
     $rootScope.hideQueue();
     $scope.settings = globals.settings; /* See service.js */
@@ -91,15 +91,6 @@ angular.module('jamstash.settings.controller', ['jamstash.settings.service', 'ja
                 notifications.updateMessage(errorNotif, true);
             });
         }
-    };
-    json.getChangeLog(function (data) {
-        $scope.changeLog = data.slice(0, 10);
-        globals.ChangeLog = data;
-    });
-    $scope.changeLogShowMore = function () {
-        json.getChangeLog(function (data) {
-            $scope.changeLog = data;
-        });
     };
     $scope.setupDemo = function () {
         var Username = "android-guest";

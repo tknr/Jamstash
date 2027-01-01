@@ -23,10 +23,15 @@ assert.equal(root.tr('Download audio'), 'Download audio');
 const noop = () => {};
 root.hideQueue = root.showQueue = scope.$watch = noop;
 scope.loadSettings = () => Object.assign(globals.settings, saved);
-controller(root, scope, {search:()=>({})}, {switchTheme:noop}, globals, {getChangeLog:noop},
+controller(root, scope, {search:()=>({})}, {switchTheme:noop}, globals,
     {isSupported:()=>false, updateMessage:noop},
     {saveQueue:noop, deleteTrackPosition:noop, deleteQueue:noop, saveSettings:s=>{saved=JSON.parse(JSON.stringify(s));}, deleteSettings:()=>{saved=null;}},
     {}, exporter);
+// Settings links directly to the maintained repository without the old log UI.
+const settingsTemplate = read('settings/settings.html');
+assert.match(settingsTemplate, /<a href="https:\/\/github\.com\/tknr\/Jamstash" target="_blank" rel="noopener noreferrer">/);
+assert.doesNotMatch(settingsTemplate, /id="ChangeLog"|changeLogShowMore|ng-repeat="o in changeLog"/);
+assert.equal(scope.changeLogShowMore, undefined);
 scope.settings.Language = 'ja';
 scope.save();
 scope.settings.Language = 'en';
